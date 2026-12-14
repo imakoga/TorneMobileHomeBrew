@@ -29,6 +29,7 @@ import '../app/cs_epg_providers.dart';
 import '../core/core.dart';
 import 'channel_badge.dart';
 import 'epg_genre.dart';
+import 'epg_header_layout.dart';
 import 'epg_grid_cache.dart';
 import 'epg_reserved.dart';
 import 'epg_reserved_style.dart';
@@ -44,12 +45,12 @@ import 'epg_zoom.dart';
 import 'tv_focus.dart';
 import 'widgets.dart';
 
-/// The grid's fixed chrome: the time ruler's width and
-/// the channel header's height. The grid's units
-/// themselves (pixels per minute, the column width) live
-/// in epg_zoom.dart and scale with the pinch zoom.
+/// The time ruler's width. The header rows' heights live
+/// in epg_header_layout.dart (compact on short landscape
+/// windows, plan 211); the grid's units themselves
+/// (pixels per minute, the column width) live in
+/// epg_zoom.dart and scale with the pinch zoom.
 const double _rulerWidth = 40;
-const double _headerHeight = 54;
 
 /// Scroll behaviour for the programme guide: on top of the
 /// default drag devices, a pressed mouse button also drags, so
@@ -441,11 +442,16 @@ class _EpgScreenState extends ConsumerState<EpgScreen> {
     if (!_zoomAnchorScheduled) {
       _pendingZoomBaseScale = _zoomScale;
       _pendingZoomBaseFocal = focal;
-      _pendingZoomBaseGridOffset =
-          _gridController.hasClients ? _gridController.offset : 0;
-      _pendingZoomBaseBodyOffset =
-          _bodyController.hasClients ? _bodyController.offset : 0;
+      _pendingZoomBaseGridOffset = _gridController.hasClients
+          ? _gridController.offset
+          : 0;
+      _pendingZoomBaseBodyOffset = _bodyController.hasClients
+          ? _bodyController.offset
+          : 0;
       _zoomAnchorScheduled = true;
+      final channelHeaderHeight = EpgHeaderLayout.forSize(
+        MediaQuery.sizeOf(context),
+      ).channelHeaderHeight;
       WidgetsBinding.instance.addPostFrameCallback((_) {
         _zoomAnchorScheduled = false;
         if (!mounted) return;
@@ -467,8 +473,8 @@ class _EpgScreenState extends ConsumerState<EpgScreen> {
           _bodyController.jumpTo(
             computeZoomAnchoredOffset(
               currentOffset: _pendingZoomBaseBodyOffset,
-              focalCoord: _pendingZoomFocal.dy - _headerHeight,
-              focalCoordAtStart: _pendingZoomBaseFocal.dy - _headerHeight,
+              focalCoord: _pendingZoomFocal.dy - channelHeaderHeight,
+              focalCoordAtStart: _pendingZoomBaseFocal.dy - channelHeaderHeight,
               oldUnit: oldMetrics.pxPerMinute,
               newUnit: newMetrics.pxPerMinute,
               maxScrollExtent: _bodyController.position.maxScrollExtent,
@@ -512,9 +518,14 @@ class _EpgScreenState extends ConsumerState<EpgScreen> {
   @override
   Widget build(BuildContext context) {
     final reg = ref.watch(selectedRegistrationProvider);
+    final layout = EpgHeaderLayout.forSize(MediaQuery.sizeOf(context));
     return Scaffold(
       appBar: AppBar(
-        title: const Text('番組表'),
+        toolbarHeight: layout.appBarHeight,
+        title: Text(
+          '番組表',
+          style: layout.compact ? const TextStyle(fontSize: 18) : null,
+        ),
         actions: [
           if (reg != null)
             IconButton(
@@ -544,7 +555,7 @@ class _EpgScreenState extends ConsumerState<EpgScreen> {
             )
           : ScrollConfiguration(
               behavior: const _EpgScrollBehavior(),
-              child: _buildBandGuide(reg),
+              child: _buildBandGuide(reg, layout),
             ),
     );
   }
@@ -568,7 +579,7 @@ class _EpgScreenState extends ConsumerState<EpgScreen> {
     }
   }
 
-  Widget _buildBandGuide(RegisteredNasne reg) {
+  Widget _buildBandGuide(RegisteredNasne reg, EpgHeaderLayout layout) {
     final band = _selectedBand;
     final guideAsync = switch (band) {
       bsBroadcastingType => ref.watch(bsEpgGuideProvider(reg)),
@@ -603,8 +614,20 @@ class _EpgScreenState extends ConsumerState<EpgScreen> {
     return Column(
       children: [
         Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+          padding: EdgeInsets.symmetric(
+            horizontal: 12,
+            vertical: layout.bandVerticalPadding,
+          ),
           child: SegmentedButton<int>(
+            style: layout.compact
+                ? const ButtonStyle(
+                    visualDensity: VisualDensity.compact,
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    padding: WidgetStatePropertyAll(
+                      EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+                    ),
+                  )
+                : null,
             segments: [
               const ButtonSegment<int>(
                 value: terrestrialBroadcastingType,
@@ -640,6 +663,7 @@ class _EpgScreenState extends ConsumerState<EpgScreen> {
             data: (guide) => Stack(
               children: [
                 _GuideView(
+                  layout: layout,
                   reg: reg,
                   reservedIndex: reservedIndex,
                   reservedStyle: ref.watch(epgReservedStyleProvider),
@@ -726,6 +750,7 @@ class _EpgScreenState extends ConsumerState<EpgScreen> {
 
 class _GuideView extends StatefulWidget {
   const _GuideView({
+    required this.layout,
     required this.reg,
     required this.reservedIndex,
     required this.reservedStyle,
@@ -747,6 +772,7 @@ class _GuideView extends StatefulWidget {
     required this.onScrolledToNow,
   });
 
+  final EpgHeaderLayout layout;
   final RegisteredNasne reg;
 
   /// Which events already have a reservation (plan 120).
@@ -873,9 +899,7 @@ class _GuideViewState extends State<_GuideView> {
         totalMinutes: _days.length * epgMinutesPerDay,
       );
       final maxExtent = widget.bodyController.position.maxScrollExtent;
-      widget.bodyController.jumpTo(
-        target > maxExtent ? maxExtent : target,
-      );
+      widget.bodyController.jumpTo(target > maxExtent ? maxExtent : target);
       widget.diag(
         DiagCategory.epgContinuous,
         'epg continuous: tab jump to ${day.month}/${day.day} '
@@ -983,6 +1007,7 @@ class _GuideViewState extends State<_GuideView> {
     return Column(
       children: [
         _DaySelector(
+          layout: widget.layout,
           days: days,
           selected: day,
           onSelect: (selected) {
@@ -1000,7 +1025,7 @@ class _GuideViewState extends State<_GuideView> {
                 width: _rulerWidth,
                 child: Column(
                   children: [
-                    const SizedBox(height: _headerHeight),
+                    SizedBox(height: widget.layout.channelHeaderHeight),
                     Expanded(
                       child: _TimeRuler(
                         controller: rulerController,
@@ -1030,6 +1055,7 @@ class _GuideViewState extends State<_GuideView> {
                       child: Column(
                         children: [
                           _ChannelHeader(
+                            layout: widget.layout,
                             services: guide.services,
                             logos: logos,
                             metrics: metrics,
@@ -1054,7 +1080,8 @@ class _GuideViewState extends State<_GuideView> {
                               gridController: gridController,
                               viewportWidth: constraints.maxWidth,
                               viewportHeight:
-                                  constraints.maxHeight - _headerHeight,
+                                  constraints.maxHeight -
+                                  widget.layout.channelHeaderHeight,
                               cache: _cache,
                               initialWindowStart:
                                   !scrolledToNow && days.contains(today)
@@ -1080,11 +1107,13 @@ class _GuideViewState extends State<_GuideView> {
 
 class _DaySelector extends StatelessWidget {
   const _DaySelector({
+    required this.layout,
     required this.days,
     required this.selected,
     required this.onSelect,
   });
 
+  final EpgHeaderLayout layout;
   final List<DateTime> days;
   final DateTime selected;
   final ValueChanged<DateTime> onSelect;
@@ -1093,15 +1122,22 @@ class _DaySelector extends StatelessWidget {
   Widget build(BuildContext context) {
     final today = _EpgScreenState._jstDateOf(DateTime.now());
     return SizedBox(
-      height: 48,
+      height: layout.daySelectorHeight,
       child: ListView(
         scrollDirection: Axis.horizontal,
-        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+        padding: EdgeInsets.symmetric(
+          horizontal: 8,
+          vertical: layout.compact ? 3 : 6,
+        ),
         children: [
           for (final day in days)
             Padding(
               padding: const EdgeInsets.only(right: 6),
               child: ChoiceChip(
+                visualDensity: layout.compact ? VisualDensity.compact : null,
+                materialTapTargetSize: layout.compact
+                    ? MaterialTapTargetSize.shrinkWrap
+                    : null,
                 label: Text(
                   day == today
                       ? '今日 ${day.month}/${day.day}'
@@ -1119,6 +1155,7 @@ class _DaySelector extends StatelessWidget {
 
 class _ChannelHeader extends StatefulWidget {
   const _ChannelHeader({
+    required this.layout,
     required this.services,
     required this.logos,
     required this.metrics,
@@ -1127,6 +1164,7 @@ class _ChannelHeader extends StatefulWidget {
     required this.cache,
   });
 
+  final EpgHeaderLayout layout;
   final List<EpgServiceGuide> services;
   final Map<int, List<int>> logos;
   final EpgZoomMetrics metrics;
@@ -1174,7 +1212,7 @@ class _ChannelHeaderState extends State<_ChannelHeader> {
     final cache = widget.cache;
     final theme = Theme.of(context);
     return SizedBox(
-      height: _headerHeight,
+      height: widget.layout.channelHeaderHeight,
       child: Builder(
         builder: (context) {
           final offset = gridController.hasClients
@@ -1193,9 +1231,9 @@ class _ChannelHeaderState extends State<_ChannelHeader> {
                 SizedBox(
                   width: metrics.channelWidth,
                   child: Padding(
-                    padding: const EdgeInsets.symmetric(
+                    padding: EdgeInsets.symmetric(
                       horizontal: 6,
-                      vertical: 4,
+                      vertical: widget.layout.compact ? 2 : 4,
                     ),
                     child: Column(
                       mainAxisAlignment: MainAxisAlignment.center,
@@ -1211,7 +1249,7 @@ class _ChannelHeaderState extends State<_ChannelHeader> {
                               services[i].channel.serviceId,
                             )!,
                             width: metrics.channelWidth - 12,
-                            height: 24,
+                            height: widget.layout.channelLogoHeight,
                           ),
                         Text(
                           services[i].channel.serviceName,
@@ -1310,13 +1348,11 @@ class _TimeRulerState extends State<_TimeRuler> {
             final windowMinutes = constraints.maxHeight > 0
                 ? constraints.maxHeight / metrics.pxPerMinute
                 : 240.0;
-            var firstHour =
-                (offset / metrics.pxPerMinute / 60).floor() - 1;
+            var firstHour = (offset / metrics.pxPerMinute / 60).floor() - 1;
             if (firstHour < 0) firstHour = 0;
             var lastHour =
-                ((offset / metrics.pxPerMinute + windowMinutes) / 60)
-                        .ceil() +
-                    1;
+                ((offset / metrics.pxPerMinute + windowMinutes) / 60).ceil() +
+                1;
             if (lastHour > totalHours) lastHour = totalHours;
             return Stack(
               children: [
@@ -1391,6 +1427,7 @@ class _DayGrid extends StatefulWidget {
   /// Deletes the reservation covering a guide event
   /// (plan 124); wired by the screen to the device.
   final Future<void> Function(RecordSchedule schedule) onDeleteReserved;
+
   /// The continuous axis's range (plan 189.3): tiles are
   /// placed by their absolute offset from [timelineStart]
   /// and clamped only at the axis's ends.
@@ -1466,8 +1503,7 @@ class _DayGridState extends State<_DayGrid> {
     final totalHours = totalMinutes ~/ 60;
     final timelineHeight = totalMinutes * metrics.pxPerMinute;
     final now = DateTime.now();
-    final nowOffset =
-        (now.isAfter(timelineStart) && now.isBefore(timelineEnd))
+    final nowOffset = (now.isAfter(timelineStart) && now.isBefore(timelineEnd))
         ? now.difference(timelineStart).inMinutes * metrics.pxPerMinute
         : null;
     return SingleChildScrollView(
@@ -1533,9 +1569,8 @@ class _DayGridState extends State<_DayGrid> {
                     child: epgIsMidnightHour(hour)
                         ? Container(
                             height: 2,
-                            color: Theme.of(
-                              context,
-                            ).colorScheme.primary.withValues(alpha: 0.6),
+                            color: Theme.of(context).colorScheme.primary
+                                .withValues(alpha: 0.6),
                           )
                         : const Divider(height: 1),
                   ),
