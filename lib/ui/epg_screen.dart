@@ -19,6 +19,7 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/gestures.dart';
+import 'package:flutter/rendering.dart' show ScrollDirection;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -382,6 +383,12 @@ class _EpgScreenState extends ConsumerState<EpgScreen> {
   final _gridController = ScrollController();
   bool _syncing = false;
 
+  /// Compact-layout chrome hiding (plan 212): scrolling
+  /// down into the grid hides the title bar and band
+  /// switch, scrolling back up restores them.
+  final _chromeHider = EpgChromeHider();
+  double _lastBodyOffset = 0;
+
   /// The pinch zoom's scale (epg_zoom.dart) and its
   /// transient percentage badge: the badge shows while a
   /// pinch lands and for a moment after, then fades.
@@ -409,6 +416,25 @@ class _EpgScreenState extends ConsumerState<EpgScreen> {
     super.initState();
     _link(_rulerController, _bodyController);
     _link(_bodyController, _rulerController);
+    _bodyController.addListener(_trackChromeHiding);
+  }
+
+  /// Feeds user-driven vertical scrolling to the chrome
+  /// hider. Programmatic jumps (scroll-to-now, day tab,
+  /// zoom anchoring) report an idle user scroll
+  /// direction and are ignored, so the chrome only
+  /// reacts to the viewer's own swipes.
+  void _trackChromeHiding() {
+    if (!_bodyController.hasClients) return;
+    final position = _bodyController.position;
+    final offset = position.pixels;
+    final delta = offset - _lastBodyOffset;
+    _lastBodyOffset = offset;
+    if (position.userScrollDirection == ScrollDirection.idle) return;
+    final compact = EpgHeaderLayout.forSize(MediaQuery.sizeOf(context)).compact;
+    if (_chromeHider.update(compact: compact, offset: offset, delta: delta)) {
+      setState(() {});
+    }
   }
 
   void _link(ScrollController from, ScrollController to) {
@@ -519,35 +545,32 @@ class _EpgScreenState extends ConsumerState<EpgScreen> {
   Widget build(BuildContext context) {
     final reg = ref.watch(selectedRegistrationProvider);
     final layout = EpgHeaderLayout.forSize(MediaQuery.sizeOf(context));
-    return Scaffold(
-      appBar: AppBar(
-        toolbarHeight: layout.appBarHeight,
-        title: Text(
-          '番組表',
-          style: layout.compact ? const TextStyle(fontSize: 18) : null,
+    final actions = <Widget>[
+      if (reg != null)
+        IconButton(
+          icon: const Icon(Icons.search),
+          tooltip: '番組検索',
+          onPressed: () => Navigator.of(context).push(
+            MaterialPageRoute<void>(builder: (_) => EpgSearchScreen(reg: reg)),
+          ),
         ),
-        actions: [
-          if (reg != null)
-            IconButton(
-              icon: const Icon(Icons.search),
-              tooltip: '番組検索',
-              onPressed: () => Navigator.of(context).push(
-                MaterialPageRoute<void>(
-                  builder: (_) => EpgSearchScreen(reg: reg),
-                ),
-              ),
-            ),
-          if (reg != null)
-            IconButton(
-              icon: const Icon(Icons.refresh),
-              tooltip: '更新',
-              onPressed: () {
-                ref.invalidate(schedulesProvider(reg));
-                _invalidateBandProviders(reg, _selectedBand);
-              },
-            ),
-        ],
-      ),
+      if (reg != null)
+        IconButton(
+          icon: const Icon(Icons.refresh),
+          tooltip: '更新',
+          onPressed: () {
+            ref.invalidate(schedulesProvider(reg));
+            _invalidateBandProviders(reg, _selectedBand);
+          },
+        ),
+    ];
+    return Scaffold(
+      // In the compact layout the title bar lives in the
+      // body so it can fold away on scroll (plan 212);
+      // otherwise it is the usual AppBar.
+      appBar: layout.compact
+          ? null
+          : AppBar(title: const Text('番組表'), actions: actions),
       body: reg == null
           ? NoDeviceView(
               onRegister: () =>
@@ -555,7 +578,37 @@ class _EpgScreenState extends ConsumerState<EpgScreen> {
             )
           : ScrollConfiguration(
               behavior: const _EpgScrollBehavior(),
-              child: _buildBandGuide(reg, layout),
+              // No AppBar in compact mode, so keep the
+              // title bar clear of the status bar.
+              child: SafeArea(
+                bottom: false,
+                left: false,
+                right: false,
+                child: Column(
+                  children: [
+                    if (layout.compact)
+                      _CollapsibleChrome(
+                        hidden: _chromeHider.hidden,
+                        child: SizedBox(
+                          height: layout.appBarHeight,
+                          child: Row(
+                            children: [
+                              const SizedBox(width: 16),
+                              const Expanded(
+                                child: Text(
+                                  '番組表',
+                                  style: TextStyle(fontSize: 18),
+                                ),
+                              ),
+                              ...actions,
+                            ],
+                          ),
+                        ),
+                      ),
+                    Expanded(child: _buildBandGuide(reg, layout)),
+                  ],
+                ),
+              ),
             ),
     );
   }
@@ -613,41 +666,44 @@ class _EpgScreenState extends ConsumerState<EpgScreen> {
 
     return Column(
       children: [
-        Padding(
-          padding: EdgeInsets.symmetric(
-            horizontal: 12,
-            vertical: layout.bandVerticalPadding,
-          ),
-          child: SegmentedButton<int>(
-            style: layout.compact
-                ? const ButtonStyle(
-                    visualDensity: VisualDensity.compact,
-                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                    padding: WidgetStatePropertyAll(
-                      EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-                    ),
-                  )
-                : null,
-            segments: [
-              const ButtonSegment<int>(
-                value: terrestrialBroadcastingType,
-                label: Text('地デジ'),
-              ),
-              const ButtonSegment<int>(
-                value: bsBroadcastingType,
-                label: Text('BS'),
-              ),
-              if (showCs)
+        _CollapsibleChrome(
+          hidden: layout.compact && _chromeHider.hidden,
+          child: Padding(
+            padding: EdgeInsets.symmetric(
+              horizontal: 12,
+              vertical: layout.bandVerticalPadding,
+            ),
+            child: SegmentedButton<int>(
+              style: layout.compact
+                  ? const ButtonStyle(
+                      visualDensity: VisualDensity.compact,
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      padding: WidgetStatePropertyAll(
+                        EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+                      ),
+                    )
+                  : null,
+              segments: [
                 const ButtonSegment<int>(
-                  value: csBroadcastingType,
-                  label: Text('CS'),
+                  value: terrestrialBroadcastingType,
+                  label: Text('地デジ'),
                 ),
-            ],
-            selected: {_selectedBand},
-            onSelectionChanged: (selection) => setState(() {
-              _selectedBand = selection.first;
-              _scrolledToNow = false;
-            }),
+                const ButtonSegment<int>(
+                  value: bsBroadcastingType,
+                  label: Text('BS'),
+                ),
+                if (showCs)
+                  const ButtonSegment<int>(
+                    value: csBroadcastingType,
+                    label: Text('CS'),
+                  ),
+              ],
+              selected: {_selectedBand},
+              onSelectionChanged: (selection) => setState(() {
+                _selectedBand = selection.first;
+                _scrolledToNow = false;
+              }),
+            ),
           ),
         ),
         Expanded(
@@ -744,6 +800,26 @@ class _EpgScreenState extends ConsumerState<EpgScreen> {
           ),
         ),
       ],
+    );
+  }
+}
+
+/// Folds its child away vertically when [hidden]
+/// (plan 212), animating the height so the grid grows
+/// smoothly instead of jumping.
+class _CollapsibleChrome extends StatelessWidget {
+  const _CollapsibleChrome({required this.hidden, required this.child});
+
+  final bool hidden;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedSize(
+      duration: const Duration(milliseconds: 200),
+      curve: Curves.easeInOut,
+      alignment: Alignment.topCenter,
+      child: hidden ? const SizedBox(width: double.infinity, height: 0) : child,
     );
   }
 }
@@ -1127,7 +1203,7 @@ class _DaySelector extends StatelessWidget {
         scrollDirection: Axis.horizontal,
         padding: EdgeInsets.symmetric(
           horizontal: 8,
-          vertical: layout.compact ? 3 : 6,
+          vertical: layout.compact ? 2 : 6,
         ),
         children: [
           for (final day in days)
@@ -1139,6 +1215,7 @@ class _DaySelector extends StatelessWidget {
                     ? MaterialTapTargetSize.shrinkWrap
                     : null,
                 label: Text(
+                  style: layout.compact ? const TextStyle(fontSize: 12) : null,
                   day == today
                       ? '今日 ${day.month}/${day.day}'
                       : '${day.month}/${day.day} (${formatWeekdayJst(day.add(const Duration(hours: 9)))})',

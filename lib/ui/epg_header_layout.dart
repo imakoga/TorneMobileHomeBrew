@@ -39,7 +39,7 @@ class EpgHeaderLayout {
     compact: true,
     appBarHeight: 40,
     bandVerticalPadding: 4,
-    daySelectorHeight: 36,
+    daySelectorHeight: 28,
     channelHeaderHeight: 44,
     channelLogoHeight: 16,
   );
@@ -63,4 +63,54 @@ class EpgHeaderLayout {
   final double daySelectorHeight;
   final double channelHeaderHeight;
   final double channelLogoHeight;
+}
+
+/// Scroll-driven hiding of the title bar and band switch
+/// in the compact layout (plan 212). Scrolling down into
+/// the grid (offset growing) past [hideThreshold] hides
+/// them; scrolling back up past the smaller
+/// [showThreshold] brings them back, so the band switch
+/// is never more than a short upward swipe away. The
+/// day selector stays, shrunk, so the day is always
+/// visible and changeable. Non-compact layouts never
+/// hide, and reaching the top always shows.
+class EpgChromeHider {
+  static const double hideThreshold = 48;
+  static const double showThreshold = 24;
+
+  bool hidden = false;
+  double _accumulated = 0;
+
+  /// Feeds one scroll movement. [delta] is the offset
+  /// change (positive = scrolling down into the grid);
+  /// only user-driven movement should be fed, so jumps
+  /// (scroll-to-now, day tab) do not hide the chrome.
+  /// Returns whether [hidden] changed.
+  bool update({
+    required bool compact,
+    required double offset,
+    required double delta,
+  }) {
+    if (!compact || offset <= 0) {
+      _accumulated = 0;
+      if (!hidden) return false;
+      hidden = false;
+      return true;
+    }
+    if (delta == 0) return false;
+    // A direction change starts a fresh accumulation.
+    if ((_accumulated > 0) != (delta > 0)) _accumulated = 0;
+    _accumulated += delta;
+    if (!hidden && _accumulated > hideThreshold) {
+      hidden = true;
+      _accumulated = 0;
+      return true;
+    }
+    if (hidden && _accumulated < -showThreshold) {
+      hidden = false;
+      _accumulated = 0;
+      return true;
+    }
+    return false;
+  }
 }
