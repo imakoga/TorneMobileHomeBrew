@@ -55,7 +55,7 @@ void main() {
       await writeFile(docs, 'registrations.json', '{}\n');
 
       final files = await collectDebugLogFiles(docs);
-      expect(files.map((f) => f.path.split('/').last), [
+      expect(files.map((f) => f.path.split(RegExp(r'[\\/]')).last), [
         'tmhb-debug-20261117-090000-000.log',
         'tmhb-debug-20261117-120000-000.log',
       ]);
@@ -86,7 +86,8 @@ void main() {
       expect(staged, hasLength(1));
       expect(
         staged.single.path,
-        '${stagingParent.path}/$logShareStagingDirName/'
+        '${stagingParent.path}${Platform.pathSeparator}'
+        '$logShareStagingDirName${Platform.pathSeparator}'
         'tmhb-debug-20261117-090000-000.log',
       );
       expect(await staged.single.readAsString(), 'log body\n');
@@ -95,7 +96,7 @@ void main() {
       );
       final names = await stagingDir
           .list()
-          .map((e) => e.path.split('/').last)
+          .map((e) => e.path.split(RegExp(r'[\\/]')).last)
           .toList();
       expect(names, ['tmhb-debug-20261117-090000-000.log']);
     });
@@ -156,7 +157,8 @@ void main() {
       expect(call.method, 'shareFiles');
       final args = call.arguments as Map<dynamic, dynamic>;
       expect(args['paths'], [
-        '${stagingParent.path}/$logShareStagingDirName/'
+        '${stagingParent.path}${Platform.pathSeparator}'
+            '$logShareStagingDirName${Platform.pathSeparator}'
             'tmhb-debug-20261117-090000-000.log',
       ]);
       expect(args['originX'], 10.0);

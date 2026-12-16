@@ -39,7 +39,9 @@ const String logShareStagingDirName = 'tmhb_log_share';
 /// happens to sit in the directory is ignored. A missing
 /// directory yields an empty list.
 Future<List<File>> collectDebugLogFiles(Directory storeDirectory) async {
-  final dir = Directory('${storeDirectory.path}/debug_logs');
+  final dir = Directory(
+    '${storeDirectory.path}${Platform.pathSeparator}debug_logs',
+  );
   if (!await dir.exists()) return const [];
   final files = <File>[];
   await for (final entity in dir.list()) {
@@ -62,14 +64,19 @@ Future<List<File>> stageDebugLogFiles(
   List<File> files,
   Directory stagingParent,
 ) async {
-  final staging = Directory('${stagingParent.path}/$logShareStagingDirName');
+  final staging = Directory(
+    '${stagingParent.path}${Platform.pathSeparator}$logShareStagingDirName',
+  );
   if (await staging.exists()) await staging.delete(recursive: true);
   await staging.create(recursive: true);
   final staged = <File>[];
   for (final file in files) {
     try {
       staged.add(
-        await file.copy('${staging.path}/${file.path.split('/').last}'),
+        await file.copy(
+          '${staging.path}${Platform.pathSeparator}'
+          '${file.path.split(RegExp(r'[\\/]')).last}',
+        ),
       );
     } on FileSystemException {
       // Rotation removed the source between listing and copying;
