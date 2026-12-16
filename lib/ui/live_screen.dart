@@ -47,6 +47,7 @@ class LiveScreen extends ConsumerStatefulWidget {
 
 class _LiveScreenState extends ConsumerState<LiveScreen> {
   String? _selectedId;
+  String? _viewingHost;
 
   /// Container id of the band whose tab is selected; null
   /// means the first band with channels.
@@ -54,16 +55,52 @@ class _LiveScreenState extends ConsumerState<LiveScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final reg = ref.watch(selectedRegistrationProvider);
+    final selected = ref.watch(selectedRegistrationProvider);
+    final registrations = ref.watch(registrationsProvider).value;
+    final names = ref.watch(nasneDisplayNamesProvider);
+    final reg =
+        registrations
+            ?.where((device) => device.host == _viewingHost)
+            .firstOrNull ??
+        selected;
     return Scaffold(
       appBar: AppBar(
         title: const Text('TV視聴'),
         actions: [
+          if (registrations != null && registrations.length > 1)
+            PopupMenuButton<RegisteredNasne>(
+              tooltip: '視聴する nasne を選択',
+              onSelected: (device) {
+                setState(() {
+                  _viewingHost = device.host;
+                  _selectedId = null;
+                  _selectedBandId = null;
+                });
+                ref.read(diagLogProvider)(
+                  DiagCategory.multiNasne,
+                  'live viewing device changed',
+                );
+              },
+              itemBuilder: (_) => [
+                for (final device in registrations)
+                  PopupMenuItem(
+                    value: device,
+                    child: Text(
+                      '${resolveNasneDisplayName(device, names)} (${device.host})',
+                    ),
+                  ),
+              ],
+              icon: const Icon(Icons.router_outlined),
+            ),
           if (reg != null)
             IconButton(
               icon: const Icon(Icons.refresh),
               tooltip: '更新',
-              onPressed: () => ref.invalidate(liveChannelsProvider(reg)),
+              onPressed: () {
+                for (final device in registrations ?? [reg]) {
+                  ref.invalidate(liveChannelsProvider(device));
+                }
+              },
             ),
         ],
       ),
@@ -72,27 +109,188 @@ class _LiveScreenState extends ConsumerState<LiveScreen> {
               onRegister: () =>
                   ref.read(tabIndexProvider.notifier).select(AppTabs.settings),
             )
-          : _LiveList(
-              reg: reg,
-              selectedId: _selectedId,
-              selectedBandId: _selectedBandId,
-              onSelectBand: (bandId) =>
-                  setState(() => _selectedBandId = bandId),
-              onSelect: (channel, twoPane) {
-                if (twoPane) {
-                  setState(() => _selectedId = channel.id);
-                } else {
-                  Navigator.of(context).push(
-                    MaterialPageRoute(
-                      builder: (_) => LiveChannelDetailPage(
-                        reg: reg,
-                        channelId: channel.id,
-                      ),
+          : Column(
+              children: [
+                if (registrations != null && registrations.length > 1)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 16,
+                      vertical: 8,
                     ),
-                  );
-                }
-              },
+                    child: Text(
+                      '視聴先: ${resolveNasneDisplayName(reg, names)} (${reg.host})',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                Expanded(
+                  child: registrations != null && registrations.length > 1
+                      ? _MultiLiveList(
+                          registrations: registrations,
+                          reg: reg,
+                          selectedId: _selectedId,
+                          selectedBandId: _selectedBandId,
+                          onSelectBand: (bandId) =>
+                              setState(() => _selectedBandId = bandId),
+                          onSelect: (channel, twoPane) {
+                            if (twoPane) {
+                              setState(() => _selectedId = channel.id);
+                            } else {
+                              Navigator.of(context).push(
+                                MaterialPageRoute(
+                                  builder: (_) => LiveChannelDetailPage(
+                                    reg: reg,
+                                    channelId: channel.id,
+                                  ),
+                                ),
+                              );
+                            }
+                          },
+                        )
+                      : _LiveList(
+                          reg: reg,
+                          selectedId: _selectedId,
+                          selectedBandId: _selectedBandId,
+                          onSelectBand: (bandId) =>
+                              setState(() => _selectedBandId = bandId),
+                          onSelect: (channel, twoPane) {
+                            if (twoPane) {
+                              setState(() => _selectedId = channel.id);
+                            } else {
+                              Navigator.of(context).push(
+                                MaterialPageRoute(
+                                  builder: (_) => LiveChannelDetailPage(
+                                    reg: reg,
+                                    channelId: channel.id,
+                                  ),
+                                ),
+                              );
+                            }
+                          },
+                        ),
+                ),
+              ],
             ),
+    );
+  }
+}
+
+class _MultiLiveList extends ConsumerWidget {
+  const _MultiLiveList({
+    required this.registrations,
+    required this.reg,
+    required this.selectedId,
+    required this.selectedBandId,
+    required this.onSelectBand,
+    required this.onSelect,
+  });
+
+  final List<RegisteredNasne> registrations;
+  final RegisteredNasne reg;
+  final String? selectedId;
+  final String? selectedBandId;
+  final ValueChanged<String> onSelectBand;
+  final void Function(LiveChannel channel, bool twoPane) onSelect;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final names = ref.watch(nasneDisplayNamesProvider);
+    String deviceName(RegisteredNasne device) =>
+        '${resolveNasneDisplayName(device, names)} (${device.host})';
+    final loading = <RegisteredNasne>[];
+    final errors = <RegisteredNasne, Object>{};
+    final bandTitles = <String, String>{};
+    final channels = <String, Map<(int?, int?, int?, String?), LiveChannel>>{};
+    final unavailable = <LiveChannel, String>{};
+    final ordered = [
+      reg,
+      for (final device in registrations)
+        if (device.host != reg.host) device,
+    ];
+    var loaded = 0;
+    for (final device in ordered) {
+      final result = ref.watch(liveChannelsProvider(device));
+      if (result.isLoading) loading.add(device);
+      if (result.hasError) errors[device] = result.error!;
+      final bands = result.value;
+      if (bands == null) continue;
+      loaded++;
+      for (final band in bands) {
+        bandTitles.putIfAbsent(band.containerId, () => band.title);
+        final byIdentity = channels.putIfAbsent(band.containerId, () => {});
+        for (final channel in band.channels) {
+          final knownIdentity =
+              channel.networkId != null &&
+              channel.transportStreamId != null &&
+              channel.serviceId != null;
+          final key = (
+            channel.networkId,
+            channel.transportStreamId,
+            channel.serviceId,
+            knownIdentity ? null : '${device.host}|${channel.id}',
+          );
+          if (byIdentity.containsKey(key)) continue;
+          byIdentity[key] = channel;
+          if (device.host != reg.host) {
+            unavailable[channel] = deviceName(device);
+          }
+        }
+      }
+    }
+    final bands = [
+      for (final entry in channels.entries)
+        LiveBand(
+          containerId: entry.key,
+          title: bandTitles[entry.key]!,
+          channels: entry.value.values.toList(),
+        ),
+    ];
+    ref.read(diagLogProvider)(
+      DiagCategory.multiNasne,
+      'live: devices=${registrations.length} loading=${loading.length} '
+      'errors=${errors.length} channels=${bands.fold<int>(0, (n, b) => n + b.channels.length)}',
+    );
+    final notices = <Widget>[
+      if (loading.isNotEmpty)
+        Text('チャンネルを取得中: ${loading.map(deviceName).join('、')}'),
+      for (final entry in errors.entries)
+        ListTile(
+          title: Text('${deviceName(entry.key)} のチャンネルを取得できません'),
+          trailing: IconButton(
+            tooltip: '再試行',
+            icon: const Icon(Icons.refresh),
+            onPressed: () => ref.invalidate(liveChannelsProvider(entry.key)),
+          ),
+        ),
+    ];
+    return Column(
+      children: [
+        if (notices.isNotEmpty)
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxHeight: 150),
+            child: SingleChildScrollView(child: Column(children: notices)),
+          ),
+        Expanded(
+          child: loaded == 0
+              ? loading.isNotEmpty
+                    ? const LoadingView()
+                    : const Center(child: Text('チャンネルを取得できませんでした'))
+              : _LiveList(
+                  reg: reg,
+                  selectedId: selectedId,
+                  selectedBandId: selectedBandId,
+                  onSelectBand: onSelectBand,
+                  onSelect: onSelect,
+                  mergedBands: bands,
+                  unavailable: unavailable,
+                  incompleteMessage: loading.isNotEmpty
+                      ? 'チャンネルを取得中です'
+                      : errors.isNotEmpty
+                      ? '取得できなかった nasne があります'
+                      : null,
+                ),
+        ),
+      ],
     );
   }
 }
@@ -114,6 +312,9 @@ class _LiveList extends ConsumerWidget {
     required this.selectedBandId,
     required this.onSelectBand,
     required this.onSelect,
+    this.mergedBands,
+    this.unavailable = const {},
+    this.incompleteMessage,
   });
 
   final RegisteredNasne reg;
@@ -121,10 +322,15 @@ class _LiveList extends ConsumerWidget {
   final String? selectedBandId;
   final ValueChanged<String> onSelectBand;
   final void Function(LiveChannel channel, bool twoPane) onSelect;
+  final List<LiveBand>? mergedBands;
+  final Map<LiveChannel, String> unavailable;
+  final String? incompleteMessage;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final bands = ref.watch(liveChannelsProvider(reg));
+    final bands = mergedBands == null
+        ? ref.watch(liveChannelsProvider(reg))
+        : AsyncData(mergedBands!);
     final showSubchannels = ref.watch(showSubchannelsProvider);
     return asyncSection(bands, (list) {
       // The guide's subchannel switch applies to this list
@@ -135,7 +341,7 @@ class _LiveList extends ConsumerWidget {
       );
       final channels = [for (final band in visibleBands) ...band.channels];
       if (channels.isEmpty) {
-        return const Center(child: Text('視聴可能なチャンネルがありません'));
+        return Center(child: Text(incompleteMessage ?? '視聴可能なチャンネルがありません'));
       }
       // One tab per band that actually offers a channel; the
       // selected band survives refreshes by container id and
@@ -162,7 +368,8 @@ class _LiveList extends ConsumerWidget {
             children: [
               for (final channel in selectedBand.channels)
                 ListTile(
-                  selected: channel.id == selectedId,
+                  selected:
+                      channel.id == selectedId && unavailable[channel] == null,
                   contentPadding: const EdgeInsets.symmetric(
                     horizontal: 16,
                     vertical: 8,
@@ -170,11 +377,20 @@ class _LiveList extends ConsumerWidget {
                   leading: const Icon(Icons.live_tv_outlined),
                   title: Text(channel.channelName ?? channel.programTitle),
                   subtitle: Text(
-                    _channelSubtitle(channel),
+                    unavailable[channel] == null
+                        ? _channelSubtitle(channel)
+                        : '${_channelSubtitle(channel)}\n'
+                              '${unavailable[channel]} で取得（視聴先を変更してください）',
                     maxLines: 2,
                     overflow: TextOverflow.ellipsis,
                   ),
-                  onTap: () => onSelect(channel, twoPane),
+                  onTap: () {
+                    if (unavailable[channel] != null) {
+                      showSnack(context, 'このチャンネルを見るには視聴先を変更してください');
+                    } else {
+                      onSelect(channel, twoPane);
+                    }
+                  },
                 ),
             ],
           );
@@ -205,7 +421,9 @@ class _LiveList extends ConsumerWidget {
           if (!twoPane) return content;
           LiveChannel? selected;
           for (final channel in channels) {
-            if (channel.id == selectedId) selected = channel;
+            if (channel.id == selectedId && unavailable[channel] == null) {
+              selected = channel;
+            }
           }
           return Row(
             children: [

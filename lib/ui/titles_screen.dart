@@ -59,6 +59,7 @@
 library;
 
 import 'dart:async';
+import 'dart:collection';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -180,10 +181,14 @@ Future<void> deleteRecordedTitle({
     await _showDeleteRefusal(context, '録画中のタイトルは削除できません。');
     return;
   }
+  final multiple = (ref.read(registrationsProvider).value?.length ?? 0) > 1;
+  final names = ref.read(nasneDisplayNamesProvider);
   final confirmed = await confirmDialog(
     context,
     title: 'タイトルを削除',
-    message: '「${title.title}」を削除しますか？\n削除した録画は元に戻せません。',
+    message:
+        '${multiple ? '${resolveNasneDisplayName(reg, names)} (${reg.host}) の' : ''}'
+        '「${title.title}」を削除しますか？\n削除した録画は元に戻せません。',
     confirmLabel: '削除',
   );
   if (!confirmed || !context.mounted) return;
@@ -239,10 +244,14 @@ Future<void> deleteRecordedTitlesBulk({
 }) async {
   if (targets.isEmpty && skipped.isEmpty) return;
   if (targets.isNotEmpty) {
+    final multiple = (ref.read(registrationsProvider).value?.length ?? 0) > 1;
+    final names = ref.read(nasneDisplayNamesProvider);
     final confirmed = await confirmDialog(
       context,
       title: '複数タイトルを削除',
-      message: bulkDeleteConfirmMessage(targets),
+      message:
+          '${multiple ? '${resolveNasneDisplayName(reg, names)} (${reg.host})\n' : ''}'
+          '${bulkDeleteConfirmMessage(targets)}',
       confirmLabel: '削除',
     );
     if (!confirmed || !context.mounted) return;
@@ -443,21 +452,53 @@ class TitlesScreen extends ConsumerStatefulWidget {
 
 class _TitlesScreenState extends ConsumerState<TitlesScreen> {
   String? _selectedId;
+  String? _deviceHost;
 
   @override
   Widget build(BuildContext context) {
     final reg = ref.watch(selectedRegistrationProvider);
+    final registrations = ref.watch(registrationsProvider).value ?? const [];
+    final names = ref.watch(nasneDisplayNamesProvider);
+    final multiple = registrations.length > 1;
+    final device = registrations
+        .where((r) => r.host == _deviceHost)
+        .firstOrNull;
+    final listReg = multiple ? device : reg;
     return Scaffold(
       appBar: AppBar(
         title: const Text('録画済み'),
         actions: [
+          if (multiple)
+            PopupMenuButton<String>(
+              tooltip: '録画一覧の表示対象',
+              onSelected: (host) => setState(() {
+                _deviceHost = host.isEmpty ? null : host;
+                _selectedId = null;
+              }),
+              itemBuilder: (_) => [
+                const PopupMenuItem(value: '', child: Text('すべての nasne')),
+                for (final item in registrations)
+                  PopupMenuItem(
+                    value: item.host,
+                    child: Text(
+                      '${resolveNasneDisplayName(item, names)} (${item.host})',
+                    ),
+                  ),
+              ],
+              icon: const Icon(Icons.filter_list),
+            ),
           if (reg != null)
             IconButton(
               icon: const Icon(Icons.refresh),
               tooltip: '更新',
               onPressed: () {
-                ref.invalidate(titlesProvider(reg));
-                ref.invalidate(titleCountsProvider(reg));
+                for (final item
+                    in multiple && listReg == null
+                        ? registrations
+                        : [listReg ?? reg]) {
+                  ref.invalidate(titlesProvider(item));
+                  ref.invalidate(titleCountsProvider(item));
+                }
               },
             ),
         ],
@@ -467,28 +508,364 @@ class _TitlesScreenState extends ConsumerState<TitlesScreen> {
               onRegister: () =>
                   ref.read(tabIndexProvider.notifier).select(AppTabs.settings),
             )
-          : _TitleList(
-              reg: reg,
-              selectedId: _selectedId,
-              onSelect: (title, twoPane) {
-                if (twoPane) {
-                  setState(() => _selectedId = title.id);
-                } else {
-                  Navigator.of(context).push(
-                    MaterialPageRoute(
-                      builder: (_) =>
-                          TitleDetailPage(reg: reg, titleId: title.id),
-                    ),
-                  );
-                }
-              },
+          : multiple && listReg == null
+          ? _AllTitleList(registrations: registrations)
+          : Column(
+              children: [
+                if (multiple)
+                  Text(
+                    '${resolveNasneDisplayName(listReg!, names)} (${listReg.host})',
+                  ),
+                Expanded(
+                  child: _TitleList(
+                    key: ValueKey(listReg!.host),
+                    reg: listReg,
+                    selectedId: _selectedId,
+                    onSelect: (title, twoPane) {
+                      if (twoPane) {
+                        setState(() => _selectedId = title.id);
+                      } else {
+                        Navigator.of(context).push(
+                          MaterialPageRoute(
+                            builder: (_) => TitleDetailPage(
+                              reg: listReg,
+                              titleId: title.id,
+                            ),
+                          ),
+                        );
+                      }
+                    },
+                  ),
+                ),
+              ],
             ),
+    );
+  }
+}
+
+class _DeviceTitle {
+  const _DeviceTitle(this.reg, this.title);
+
+  final RegisteredNasne reg;
+  final RecordedTitle title;
+}
+
+class _AllTitleList extends ConsumerStatefulWidget {
+  const _AllTitleList({required this.registrations});
+
+  final List<RegisteredNasne> registrations;
+
+  @override
+  ConsumerState<_AllTitleList> createState() => _AllTitleListState();
+}
+
+class _AllTitleListState extends ConsumerState<_AllTitleList> {
+  final _searchController = TextEditingController();
+  String _query = '';
+  String? _channel;
+  String? _genre;
+  bool _unwatched = false;
+  TitleSortOrder _sort = TitleSortOrder.recordedNewest;
+  (String, String)? _selected;
+  final _expandedGroups = <String>{};
+
+  @override
+  void dispose() {
+    _searchController.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final names = ref.watch(nasneDisplayNamesProvider);
+    String deviceName(RegisteredNasne reg) =>
+        '${resolveNasneDisplayName(reg, names)} (${reg.host})';
+    final entries = <_DeviceTitle>[];
+    final loading = <RegisteredNasne>[];
+    final errors = <RegisteredNasne, Object>{};
+    for (final reg in widget.registrations) {
+      final result = ref.watch(titlesProvider(reg));
+      final stage = result.value;
+      if (result.isLoading ||
+          (!result.hasError && (stage == null || !stage.complete))) {
+        loading.add(reg);
+      }
+      if (result.hasError) errors[reg] = result.error!;
+      if (stage != null) {
+        entries.addAll(stage.titles.map((title) => _DeviceTitle(reg, title)));
+      }
+    }
+    final titles = [for (final entry in entries) entry.title];
+    final channels = titleChannelChoices(titles);
+    final genres = titleGenreChoices(titles);
+    final channel = channels.contains(_channel) ? _channel : null;
+    final genre = genres.contains(_genre) ? _genre : null;
+    final filter = TitleListFilter(
+      query: _query,
+      channelKey: channel,
+      genre: genre,
+      unwatchedOnly: _unwatched,
+    );
+    final sorted = applyTitleListView(titles, filter: filter, sort: _sort);
+    final owners = HashMap<RecordedTitle, List<_DeviceTitle>>.identity();
+    for (final entry in entries) {
+      owners.putIfAbsent(entry.title, () => []).add(entry);
+    }
+    final view = [for (final title in sorted) owners[title]!.removeLast()];
+    final grouped = ref.watch(groupTitlesProvider);
+    ref.read(diagLogProvider)(
+      DiagCategory.multiNasne,
+      'titles: devices=${widget.registrations.length} '
+      'loading=${loading.length} errors=${errors.length} count=${entries.length}',
+    );
+    return Column(
+      children: [
+        Flexible(
+          child: SingleChildScrollView(
+            child: Column(
+              children: [
+                const Padding(
+                  padding: EdgeInsets.fromLTRB(16, 8, 16, 0),
+                  child: Text(
+                    '全 nasne の録画を表示中。複数選択・連続再生は表示対象から nasne を選んで操作できます。',
+                  ),
+                ),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+                  child: AppTextField(
+                    controller: _searchController,
+                    decoration: const InputDecoration(
+                      prefixIcon: Icon(Icons.search),
+                      hintText: 'タイトルで検索',
+                    ),
+                    onChanged: (value) => setState(() => _query = value),
+                  ),
+                ),
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                  child: Wrap(
+                    spacing: 12,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      DropdownButton<TitleSortOrder>(
+                        value: _sort,
+                        items: [
+                          for (final order in TitleSortOrder.values)
+                            DropdownMenuItem(
+                              value: order,
+                              child: Text(order.label),
+                            ),
+                        ],
+                        onChanged: (value) {
+                          if (value != null) setState(() => _sort = value);
+                        },
+                      ),
+                      DropdownButton<String?>(
+                        value: channel,
+                        items: [
+                          const DropdownMenuItem(
+                            value: null,
+                            child: Text('全チャンネル'),
+                          ),
+                          for (final value in channels)
+                            DropdownMenuItem(value: value, child: Text(value)),
+                        ],
+                        onChanged: (value) => setState(() => _channel = value),
+                      ),
+                      DropdownButton<String?>(
+                        value: genre,
+                        items: [
+                          const DropdownMenuItem(
+                            value: null,
+                            child: Text('全ジャンル'),
+                          ),
+                          for (final value in genres)
+                            DropdownMenuItem(value: value, child: Text(value)),
+                        ],
+                        onChanged: (value) => setState(() => _genre = value),
+                      ),
+                      FilterChip(
+                        label: const Text('未視聴のみ'),
+                        selected: _unwatched,
+                        onSelected: (value) =>
+                            setState(() => _unwatched = value),
+                      ),
+                      FilterChip(
+                        label: const Text('シリーズでまとめる'),
+                        selected: grouped,
+                        onSelected: (value) =>
+                            ref.read(groupTitlesProvider.notifier).set(value),
+                      ),
+                    ],
+                  ),
+                ),
+                if (loading.isNotEmpty)
+                  Text('録画を取得中: ${loading.map(deviceName).join('、')}'),
+                for (final entry in errors.entries)
+                  ListTile(
+                    title: Text('${deviceName(entry.key)} の録画を取得できません'),
+                    subtitle: Text(userMessageForError(entry.value)),
+                    trailing: IconButton(
+                      tooltip: '再試行',
+                      icon: const Icon(Icons.refresh),
+                      onPressed: () =>
+                          ref.invalidate(titlesProvider(entry.key)),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ),
+        Expanded(
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              final twoPane = constraints.maxWidth >= twoPaneBreakpoint;
+              Widget titleRow(_DeviceTitle entry) {
+                final title = entry.title;
+                return ListTile(
+                  selected: (entry.reg.host, title.id) == _selected,
+                  leading: _TitleLeading(reg: entry.reg, title: title),
+                  title: BroadcastTitleRow(title: title.title),
+                  subtitle: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(deviceName(entry.reg)),
+                      Row(
+                        children: [
+                          ChannelIdentity(
+                            reg: entry.reg,
+                            channel: title.channel,
+                          ),
+                          if (title.channelName != null)
+                            Flexible(child: Text(' ${title.channelName}')),
+                        ],
+                      ),
+                      Text(
+                        '${title.scheduledStart == null ? '' : formatDateTimeJst(title.scheduledStart!)}'
+                        '${title.scheduledDurationSeconds == null ? '' : ' (${formatDurationSeconds(title.scheduledDurationSeconds!)})'}',
+                      ),
+                    ],
+                  ),
+                  trailing: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (title.protectFlag) const Icon(Icons.lock, size: 16),
+                      if (title.newFlag) const Icon(Icons.fiber_new, size: 18),
+                      if (title.copyCountRemaining != null)
+                        Text('残り ${title.copyCountRemaining} 回'),
+                    ],
+                  ),
+                  onTap: () {
+                    if (twoPane) {
+                      setState(() => _selected = (entry.reg.host, title.id));
+                    } else {
+                      Navigator.of(context).push(
+                        MaterialPageRoute<void>(
+                          builder: (_) => TitleDetailPage(
+                            reg: entry.reg,
+                            titleId: title.id,
+                          ),
+                        ),
+                      );
+                    }
+                  },
+                );
+              }
+
+              final rows = <Widget>[];
+              if (!grouped) {
+                rows.addAll(view.map(titleRow));
+              } else {
+                final byTitle =
+                    HashMap<RecordedTitle, List<_DeviceTitle>>.identity();
+                for (final entry in view) {
+                  byTitle.putIfAbsent(entry.title, () => []).add(entry);
+                }
+                for (final group in groupRecordedTitles(sorted, sort: _sort)) {
+                  final groupEntries = [
+                    for (final title in group.titles)
+                      byTitle[title]!.removeLast(),
+                  ];
+                  if (!group.isFolder) {
+                    rows.add(titleRow(groupEntries.single));
+                  } else {
+                    final expanded = _expandedGroups.contains(group.key);
+                    rows.add(
+                      ListTile(
+                        leading: Icon(
+                          expanded ? Icons.folder_open : Icons.folder_outlined,
+                        ),
+                        title: Text(group.label),
+                        subtitle: Text('全 ${groupEntries.length} 本'),
+                        trailing: Icon(
+                          expanded ? Icons.expand_less : Icons.expand_more,
+                        ),
+                        onTap: () => setState(() {
+                          if (expanded) {
+                            _expandedGroups.remove(group.key);
+                          } else {
+                            _expandedGroups.add(group.key);
+                          }
+                        }),
+                      ),
+                    );
+                    if (expanded) {
+                      rows.addAll(
+                        groupEntries.map(
+                          (entry) => Padding(
+                            padding: const EdgeInsets.only(left: 32),
+                            child: titleRow(entry),
+                          ),
+                        ),
+                      );
+                    }
+                  }
+                }
+              }
+              final list = view.isEmpty
+                  ? Center(
+                      child: Text(
+                        loading.isNotEmpty
+                            ? '読み込み中…'
+                            : errors.isNotEmpty
+                            ? '取得できなかった nasne があります'
+                            : filter.isActive
+                            ? '条件に合うタイトルがありません'
+                            : '録画済みのタイトルはありません',
+                      ),
+                    )
+                  : ListView(children: rows);
+              if (!twoPane) return list;
+              final selected = view
+                  .where((item) => (item.reg.host, item.title.id) == _selected)
+                  .firstOrNull;
+              return Row(
+                children: [
+                  Expanded(flex: 5, child: list),
+                  const VerticalDivider(thickness: 1, width: 1),
+                  Expanded(
+                    flex: 6,
+                    child: selected == null
+                        ? const Center(child: Text('タイトルを選択してください'))
+                        : TitleDetailView(
+                            reg: selected.reg,
+                            title: selected.title,
+                          ),
+                  ),
+                ],
+              );
+            },
+          ),
+        ),
+      ],
     );
   }
 }
 
 class _TitleList extends ConsumerStatefulWidget {
   const _TitleList({
+    super.key,
     required this.reg,
     required this.selectedId,
     required this.onSelect,
@@ -780,7 +1157,8 @@ class _TitleListState extends ConsumerState<_TitleList> {
     final engine = ref.read(deviceServicesProvider(widget.reg)).playback;
     if (!engine.isSupported) return null;
     final quality = ref.read(playbackQualityProvider);
-    final res = episode.res.resForPreferredQuality(quality) ?? episode.res.first;
+    final res =
+        episode.res.resForPreferredQuality(quality) ?? episode.res.first;
     final session = await engine.startPlayback(episode, res);
     _playlistCurrent = episode;
     final index = queue.indexWhere((t) => t.id == episode.id);
@@ -1470,6 +1848,8 @@ class _TitleDetailViewState extends ConsumerState<TitleDetailView> {
   @override
   Widget build(BuildContext context) {
     final t = title;
+    final multiple = (ref.watch(registrationsProvider).value?.length ?? 0) > 1;
+    final names = ref.watch(nasneDisplayNamesProvider);
     // The quality choice in effect: this visit's own choice
     // once made, the saved quality otherwise. Watching the
     // saved quality rebuilds this view when its asynchronous
@@ -1532,6 +1912,11 @@ class _TitleDetailViewState extends ConsumerState<TitleDetailView> {
           BroadcastMarkBadgesRow(title: t.title),
         ],
         const SizedBox(height: 12),
+        if (multiple)
+          FieldRow(
+            label: 'nasne',
+            value: '${resolveNasneDisplayName(reg, names)} (${reg.host})',
+          ),
         if (t.scheduledStart != null)
           FieldRow(
             label: '録画日時',

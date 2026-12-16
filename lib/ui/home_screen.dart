@@ -54,7 +54,12 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
             IconButton(
               icon: const Icon(Icons.refresh),
               tooltip: '更新',
-              onPressed: () => invalidateDeviceData(ref, selected),
+              onPressed: () {
+                for (final reg
+                    in registrations.value ?? const <RegisteredNasne>[]) {
+                  invalidateDeviceData(ref, reg);
+                }
+              },
             ),
         ],
       ),
@@ -66,7 +71,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
               message: '登録情報の読み込みに失敗しました。',
               onRetry: () => ref.read(registrationsProvider.notifier).reload(),
             ),
-            data: (_) {
+            data: (devices) {
               if (selected == null) {
                 return NoDeviceView(
                   onRegister: () => ref
@@ -75,7 +80,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                 );
               }
               return _StatusList(
-                reg: selected,
+                registrations: devices,
                 onNearBottomChanged: _updateNearBottom,
               );
             },
@@ -91,9 +96,9 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
 }
 
 class _StatusList extends ConsumerStatefulWidget {
-  const _StatusList({required this.reg, this.onNearBottomChanged});
+  const _StatusList({required this.registrations, this.onNearBottomChanged});
 
-  final RegisteredNasne reg;
+  final List<RegisteredNasne> registrations;
   final ValueChanged<bool>? onNearBottomChanged;
 
   @override
@@ -138,9 +143,14 @@ class _StatusListState extends ConsumerState<_StatusList> {
 
   @override
   Widget build(BuildContext context) {
-    final reg = widget.reg;
+    final names = ref.watch(nasneDisplayNamesProvider);
+    final devices = widget.registrations;
     return RefreshIndicator(
-      onRefresh: () async => invalidateDeviceData(ref, reg),
+      onRefresh: () async {
+        for (final reg in devices) {
+          invalidateDeviceData(ref, reg);
+        }
+      },
       child: ListView(
         controller: _scrollController,
         physics: const AlwaysScrollableScrollPhysics(),
@@ -149,13 +159,23 @@ class _StatusListState extends ConsumerState<_StatusList> {
           // first and last sections hold focus (TvFocusAnchor)
           // so D-pad traversal can scroll through the whole
           // list (plan 123).
-          TvFocusAnchor(child: _DeviceSection(reg: reg)),
-          _HddSection(reg: reg),
-          _LiveSection(reg: reg),
-          _RecNgSection(reg: reg),
-          _NetworkSection(reg: reg),
-          TvFocusAnchor(child: _BcasSection(reg: reg)),
-          const SizedBox(height: 12),
+          for (final reg in devices) ...[
+            if (devices.length > 1)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
+                child: Text(
+                  '${resolveNasneDisplayName(reg, names)} (${reg.host})',
+                  style: Theme.of(context).textTheme.titleLarge,
+                ),
+              ),
+            TvFocusAnchor(child: _DeviceSection(reg: reg)),
+            _HddSection(reg: reg),
+            _LiveSection(reg: reg),
+            _RecNgSection(reg: reg),
+            _NetworkSection(reg: reg),
+            TvFocusAnchor(child: _BcasSection(reg: reg)),
+            const SizedBox(height: 12),
+          ],
         ],
       ),
     );
@@ -342,8 +362,13 @@ class _RecNgSection extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final recNg = ref.watch(recNgProvider(reg));
     final dismissedKeys = ref.watch(dismissedRecNgKeysProvider);
+    final multiple = (ref.watch(registrationsProvider).value?.length ?? 0) > 1;
+    final names = ref.watch(nasneDisplayNamesProvider);
+    final title = multiple
+        ? '録画失敗 — ${resolveNasneDisplayName(reg, names)} (${reg.host})'
+        : '録画失敗';
     return SectionCard(
-      title: '録画失敗',
+      title: title,
       icon: Icons.videocam_off_outlined,
       child: asyncSection(recNg, (items) {
         // Dismissed entries (fork import) leave this app's
@@ -429,10 +454,12 @@ class _RecNgSection extends ConsumerWidget {
     WidgetRef ref,
     List<RecNgItem> visible,
   ) async {
+    final names = ref.read(nasneDisplayNamesProvider);
     final ok = await confirmDialog(
       context,
       title: '録画失敗をすべて確認済みにする',
       message:
+          '${resolveNasneDisplayName(reg, names)} (${reg.host}) の'
           '表示中の録画失敗 ${visible.length} 件をすべて確認済みとして、'
           'このアプリの表示から外しますか？\n'
           '(nasne 本体の履歴は消去されません。再インストールすると再表示されます)',

@@ -521,6 +521,57 @@ final schedulesProvider =
       return all..sort((a, b) => a.start.compareTo(b.start));
     });
 
+/// A reservation together with the device that owns it. Reservation ids
+/// are unique only within that device.
+class DeviceSchedule {
+  const DeviceSchedule(this.reg, this.schedule);
+
+  final RegisteredNasne reg;
+  final RecordSchedule schedule;
+}
+
+class DeviceSchedulesSnapshot {
+  const DeviceSchedulesSnapshot({
+    required this.schedules,
+    required this.loading,
+    required this.errors,
+  });
+
+  final List<DeviceSchedule> schedules;
+  final List<RegisteredNasne> loading;
+  final Map<RegisteredNasne, Object> errors;
+}
+
+/// Aggregates completed device responses without treating a failed or
+/// still-loading device as an empty reservation list.
+final allDeviceSchedulesProvider = Provider<DeviceSchedulesSnapshot>((ref) {
+  final registrations = ref.watch(registrationsProvider).value ?? const [];
+  final schedules = <DeviceSchedule>[];
+  final loading = <RegisteredNasne>[];
+  final errors = <RegisteredNasne, Object>{};
+  for (final reg in registrations) {
+    final result = ref.watch(schedulesProvider(reg));
+    if (result.isLoading) loading.add(reg);
+    if (result.hasError) errors[reg] = result.error!;
+    final value = result.value;
+    if (value != null) {
+      schedules.addAll(value.map((schedule) => DeviceSchedule(reg, schedule)));
+    }
+  }
+  schedules.sort((a, b) => a.schedule.start.compareTo(b.schedule.start));
+  final diag = ref.watch(diagLogProvider);
+  diag(
+    DiagCategory.multiNasne,
+    'schedules: devices=${registrations.length} '
+    'loading=${loading.length} errors=${errors.length} count=${schedules.length}',
+  );
+  return DeviceSchedulesSnapshot(
+    schedules: List.unmodifiable(schedules),
+    loading: List.unmodifiable(loading),
+    errors: Map.unmodifiable(errors),
+  );
+});
+
 /// Recorded titles, loaded progressively (plan 100): the stream
 /// emits the titles fetched so far — a first chunk, then page by
 /// page — and a final stage marked complete once every page is

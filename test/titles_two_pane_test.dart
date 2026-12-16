@@ -26,6 +26,12 @@ const _reg = RegisteredNasne(
   friendlyName: 'nasne',
   macAddr: '00:11:22:33:44:55',
 );
+const _otherReg = RegisteredNasne(
+  host: '192.0.2.2',
+  udn: 'uuid:other',
+  friendlyName: '別の nasne',
+  macAddr: '00:11:22:33:44:66',
+);
 
 const _title = RecordedTitle(id: '1', title: 'テスト番組', channelName: 'テスト放送');
 
@@ -37,6 +43,26 @@ class _StaticTitlesNotifier extends TitlesNotifier {
   @override
   Stream<TitleListProgress> build() =>
       Stream.value(const TitleListProgress([_title], complete: true));
+}
+
+class _MultiTitlesNotifier extends TitlesNotifier {
+  _MultiTitlesNotifier(super.reg, this.failOther);
+  final bool failOther;
+
+  @override
+  Stream<TitleListProgress> build() {
+    if (failOther && reg.host == _otherReg.host) {
+      return Stream.error(StateError('unavailable'));
+    }
+    return Stream.value(
+      TitleListProgress([
+        RecordedTitle(
+          id: '1',
+          title: reg.host == _reg.host ? '1台目の録画' : '2台目の録画',
+        ),
+      ], complete: true),
+    );
+  }
 }
 
 /// Pumps the titles screen the way the wide app shell hosts it:
@@ -108,6 +134,69 @@ Future<void> _pumpTitles(
 }
 
 void main() {
+  testWidgets('multi-device titles with the same id open their owning device', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(800, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          registrationStoreProvider.overrideWithValue(
+            InMemoryRegistrationStore(const [_reg, _otherReg]),
+          ),
+          titlesProvider.overrideWith2(
+            (reg) => _MultiTitlesNotifier(reg, false),
+          ),
+          titleThumbnailProvider.overrideWith((ref, key) async => null),
+          channelsProvider.overrideWith((ref, reg) async => <Channel>[]),
+          credentialSummaryProvider.overrideWith((ref) async => null),
+        ],
+        child: const MaterialApp(home: TitlesScreen()),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('1台目の録画'), findsOneWidget);
+    expect(find.text('2台目の録画'), findsOneWidget);
+    await tester.tap(find.text('2台目の録画'));
+    await tester.pumpAndSettle();
+    expect(
+      tester.widget<TitleDetailPage>(find.byType(TitleDetailPage)).reg.host,
+      _otherReg.host,
+    );
+    expect(find.text('別の nasne (192.0.2.2)'), findsOneWidget);
+  });
+
+  testWidgets('a failed device is named without hiding the other recordings', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(800, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          registrationStoreProvider.overrideWithValue(
+            InMemoryRegistrationStore(const [_reg, _otherReg]),
+          ),
+          titlesProvider.overrideWith2(
+            (reg) => _MultiTitlesNotifier(reg, true),
+          ),
+          titleThumbnailProvider.overrideWith((ref, key) async => null),
+        ],
+        child: const MaterialApp(home: TitlesScreen()),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('1台目の録画'), findsOneWidget);
+    expect(
+      find.textContaining('別の nasne (192.0.2.2) の録画を取得できません'),
+      findsOneWidget,
+    );
+    expect(find.byTooltip('再試行'), findsOneWidget);
+  });
+
   testWidgets(
     'window past the breakpoint but list narrower: tap opens the detail page',
     (tester) async {

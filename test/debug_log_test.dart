@@ -15,29 +15,31 @@ import 'package:tmhb/core/core.dart';
 
 void main() {
   group('FileDebugLogSink', () {
-    test('writes timestamped, category-tagged lines under debug_logs',
-        () async {
-      final dir = await Directory.systemTemp.createTemp('tmhb_debug_test');
-      addTearDown(() => dir.delete(recursive: true));
-      final sink = FileDebugLogSink(dir);
-      sink.write(DiagCategory.ake, 'stage: test line');
-      sink.write(DiagCategory.ui, 'playback start failed: sample');
-      await sink.flush();
-      final logDir = Directory('${dir.path}/debug_logs');
-      final files = await logDir
-          .list()
-          .where((e) => e is File)
-          .cast<File>()
-          .toList();
-      expect(files, hasLength(1));
-      expect(
-        files.single.uri.pathSegments.last,
-        matches(RegExp(r'^tmhb-debug-\d{8}-\d{6}-\d{3}\.log$')),
-      );
-      final content = await files.single.readAsString();
-      expect(content, contains('[ake] stage: test line'));
-      expect(content, contains('[ui] playback start failed: sample'));
-    });
+    test(
+      'writes timestamped, category-tagged lines under debug_logs',
+      () async {
+        final dir = await Directory.systemTemp.createTemp('tmhb_debug_test');
+        addTearDown(() => dir.delete(recursive: true));
+        final sink = FileDebugLogSink(dir);
+        sink.write(DiagCategory.ake, 'stage: test line');
+        sink.write(DiagCategory.ui, 'playback start failed: sample');
+        await sink.flush();
+        final logDir = Directory('${dir.path}/debug_logs');
+        final files = await logDir
+            .list()
+            .where((e) => e is File)
+            .cast<File>()
+            .toList();
+        expect(files, hasLength(1));
+        expect(
+          files.single.uri.pathSegments.last,
+          matches(RegExp(r'^tmhb-debug-\d{8}-\d{6}-\d{3}\.log$')),
+        );
+        final content = await files.single.readAsString();
+        expect(content, contains('[ake] stage: test line'));
+        expect(content, contains('[ui] playback start failed: sample'));
+      },
+    );
 
     test('default rotation keeps ten debug logs and spares playback', () async {
       final dir = await Directory.systemTemp.createTemp('tmhb_debug_test');
@@ -65,8 +67,7 @@ void main() {
           .list()
           .where(
             (e) =>
-                e is File &&
-                e.uri.pathSegments.last.startsWith('tmhb-debug-'),
+                e is File && e.uri.pathSegments.last.startsWith('tmhb-debug-'),
           )
           .toList();
       expect(debugFiles, hasLength(10));
@@ -104,6 +105,24 @@ void main() {
   });
 
   group('DebugSettings', () {
+    test('multi-device log defaults on and preserves an explicit off', () {
+      expect(
+        const DebugSettings().categories,
+        contains(DiagCategory.multiNasne),
+      );
+      expect(
+        DebugSettings.decodeCategories('ake,ui', knownRaw: 'ake,ui'),
+        contains(DiagCategory.multiNasne),
+      );
+      expect(
+        DebugSettings.decodeCategories(
+          'ake,ui',
+          knownRaw: DebugSettings.encodeKnownCategories(),
+        ),
+        isNot(contains(DiagCategory.multiNasne)),
+      );
+    });
+
     test('antenna measurement has its own log switch', () {
       expect(const DebugSettings().categories, contains(DiagCategory.antenna));
       expect(diagCategoryLabel(DiagCategory.antenna), 'アンテナ測定');
@@ -154,10 +173,7 @@ void main() {
       );
       expect(decoded, {DiagCategory.ake, DiagCategory.ui});
       // Null means the default: all categories.
-      expect(
-        DebugSettings.decodeCategories(null),
-        DiagCategory.values.toSet(),
-      );
+      expect(DebugSettings.decodeCategories(null), DiagCategory.values.toSet());
     });
 
     test('new log switches default on for stored settings', () {
@@ -244,44 +260,46 @@ void main() {
       expect(loaded.categories, contains(DiagCategory.ake));
     });
 
-    test('diagLogProvider records only when master and category are on',
-        () async {
-      final dir = await Directory.systemTemp.createTemp('tmhb_debug_test');
-      addTearDown(() => dir.delete(recursive: true));
-      final store = InMemoryKeyValueStore();
-      final container = ProviderContainer(
-        overrides: [
-          keyValueStoreProvider.overrideWithValue(store),
-          storeDirectoryProvider.overrideWithValue(dir),
-        ],
-      );
-      addTearDown(container.dispose);
-      final log = container.read(diagLogProvider);
-      // Master off by default: nothing is enabled.
-      expect(log.enabledFor(DiagCategory.ake), isFalse);
-      log(DiagCategory.ake, 'must not be written');
-      await Future<void>.delayed(const Duration(milliseconds: 50));
-      expect(await Directory('${dir.path}/debug_logs').exists(), isFalse);
+    test(
+      'diagLogProvider records only when master and category are on',
+      () async {
+        final dir = await Directory.systemTemp.createTemp('tmhb_debug_test');
+        addTearDown(() => dir.delete(recursive: true));
+        final store = InMemoryKeyValueStore();
+        final container = ProviderContainer(
+          overrides: [
+            keyValueStoreProvider.overrideWithValue(store),
+            storeDirectoryProvider.overrideWithValue(dir),
+          ],
+        );
+        addTearDown(container.dispose);
+        final log = container.read(diagLogProvider);
+        // Master off by default: nothing is enabled.
+        expect(log.enabledFor(DiagCategory.ake), isFalse);
+        log(DiagCategory.ake, 'must not be written');
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+        expect(await Directory('${dir.path}/debug_logs').exists(), isFalse);
 
-      await container.read(debugSettingsProvider.notifier).setMaster(true);
-      expect(log.enabledFor(DiagCategory.ake), isTrue);
-      log(DiagCategory.ake, 'must be written');
-      // The sink chain is fire-and-forget; poll briefly for the file.
-      final logDir = Directory('${dir.path}/debug_logs');
-      var found = false;
-      for (var i = 0; i < 50 && !found; i++) {
-        await Future<void>.delayed(const Duration(milliseconds: 20));
-        if (await logDir.exists()) {
-          await for (final e in logDir.list()) {
-            if (e is File &&
-                (await e.readAsString()).contains('must be written')) {
-              found = true;
+        await container.read(debugSettingsProvider.notifier).setMaster(true);
+        expect(log.enabledFor(DiagCategory.ake), isTrue);
+        log(DiagCategory.ake, 'must be written');
+        // The sink chain is fire-and-forget; poll briefly for the file.
+        final logDir = Directory('${dir.path}/debug_logs');
+        var found = false;
+        for (var i = 0; i < 50 && !found; i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 20));
+          if (await logDir.exists()) {
+            await for (final e in logDir.list()) {
+              if (e is File &&
+                  (await e.readAsString()).contains('must be written')) {
+                found = true;
+              }
             }
           }
         }
-      }
-      expect(found, isTrue);
-    });
+        expect(found, isTrue);
+      },
+    );
   });
 
   group('native AKE transport fallback', () {

@@ -51,17 +51,35 @@ LiveBandKind liveBandKind(LiveBand band) =>
 EpgGuide guideWithSubchannelSetting(EpgGuide guide, bool showSubchannels) {
   if (showSubchannels) return guide;
 
-  final channels = guide.services.map((s) => s.channel).toList();
-  final hiddenIds = switch (guide.broadcastingType) {
-    2 => subchannelServiceIds(channels),
-    3 => bsSubchannelServiceIds(channels),
-    _ => const <int>{},
-  };
-  if (hiddenIds.isEmpty) return guide;
+  final groups = <(int, int), List<Channel>>{};
+  for (final service in guide.services) {
+    final channel = service.channel;
+    groups
+        .putIfAbsent((channel.networkId, channel.transportStreamId), () => [])
+        .add(channel);
+  }
+  final hidden = <(int, int, int)>{};
+  for (final entry in groups.entries) {
+    final hiddenIds = switch (guide.broadcastingType) {
+      2 => subchannelServiceIds(entry.value),
+      3 => bsSubchannelServiceIds(entry.value),
+      _ => const <int>{},
+    };
+    for (final id in hiddenIds) {
+      hidden.add((entry.key.$1, entry.key.$2, id));
+    }
+  }
+  if (hidden.isEmpty) return guide;
   return EpgGuide(
     broadcastingType: guide.broadcastingType,
     services: guide.services
-        .where((s) => !hiddenIds.contains(s.channel.serviceId))
+        .where(
+          (s) => !hidden.contains((
+            s.channel.networkId,
+            s.channel.transportStreamId,
+            s.channel.serviceId,
+          )),
+        )
         .toList(),
   );
 }

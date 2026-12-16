@@ -9,11 +9,14 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tmhb/app/providers.dart';
+import 'package:tmhb/app/multi_epg.dart';
+import 'package:tmhb/app/cs_epg_providers.dart';
 import 'package:tmhb/app/variant.dart';
 import 'package:tmhb/app/state.dart';
 import 'package:tmhb/core/core.dart';
 import 'package:tmhb/ui/epg_reserved.dart';
 import 'package:tmhb/ui/epg_screen.dart';
+import 'package:tmhb/ui/schedules_screen.dart';
 
 RecordSchedule _schedule({
   String id = '1',
@@ -95,6 +98,208 @@ class _UnusedMetadata extends _Unused implements MetadataService {}
 class _UnusedLive extends _Unused implements LiveCatalogService {}
 
 void main() {
+  testWidgets('reservation list keeps the device when ids overlap', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(800, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    const first = RegisteredNasne(
+      host: '192.0.2.1',
+      udn: 'uuid:first',
+      friendlyName: 'first',
+      macAddr: '00:11:22:33:44:55',
+    );
+    const second = RegisteredNasne(
+      host: '192.0.2.2',
+      udn: 'uuid:second',
+      friendlyName: 'second',
+      macAddr: '00:11:22:33:44:66',
+    );
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          registrationStoreProvider.overrideWithValue(
+            InMemoryRegistrationStore(const [first, second]),
+          ),
+          schedulesProvider.overrideWith(
+            (ref, reg) async => [
+              _schedule(id: '1', start: DateTime.utc(2026, 12, 16, 12)),
+            ],
+          ),
+          channelsProvider.overrideWith((ref, reg) async => []),
+        ],
+        child: const MaterialApp(home: SchedulesScreen()),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.textContaining('first (192.0.2.1)'), findsOneWidget);
+    expect(find.textContaining('second (192.0.2.2)'), findsOneWidget);
+    await tester.tap(find.textContaining('second (192.0.2.2)'));
+    await tester.pumpAndSettle();
+    expect(
+      tester
+          .widget<ScheduleDetailPage>(find.byType(ScheduleDetailPage))
+          .reg
+          .host,
+      second.host,
+    );
+    expect(find.text('second (192.0.2.2)'), findsOneWidget);
+  });
+
+  test(
+    'multi-device guides preserve different information and failures',
+    () async {
+      const first = RegisteredNasne(
+        host: '192.0.2.1',
+        udn: 'uuid:first',
+        friendlyName: 'first',
+        macAddr: '00:11:22:33:44:55',
+      );
+      const second = RegisteredNasne(
+        host: '192.0.2.2',
+        udn: 'uuid:second',
+        friendlyName: 'second',
+        macAddr: '00:11:22:33:44:66',
+      );
+      var changed = false;
+      var fail = false;
+      final start = DateTime.utc(2026, 12, 16, 12);
+      final container = ProviderContainer(
+        overrides: [
+          registrationStoreProvider.overrideWithValue(
+            InMemoryRegistrationStore(const [first, second]),
+          ),
+          epgGuideProvider.overrideWith((ref, reg) async {
+            if (reg.host == second.host && fail) {
+              throw StateError('unavailable');
+            }
+            return EpgGuide(
+              broadcastingType: terrestrialBroadcastingType,
+              services: [
+                EpgServiceGuide(
+                  channel: _channel,
+                  events: [
+                    EpgEvent(
+                      eventId: 7,
+                      start: start,
+                      duration: const Duration(minutes: 30),
+                      title: reg.host == second.host && changed
+                          ? '別の番組情報'
+                          : '番組',
+                    ),
+                  ],
+                ),
+              ],
+            );
+          }),
+        ],
+      );
+      addTearDown(container.dispose);
+      await container.read(registrationsProvider.future);
+      final subscription = container.listen(
+        multiEpgProvider(terrestrialBroadcastingType),
+        (_, _) {},
+      );
+      addTearDown(subscription.close);
+      await Future.wait([
+        container.read(epgGuideProvider(first).future),
+        container.read(epgGuideProvider(second).future),
+      ]);
+      var snapshot = container.read(
+        multiEpgProvider(terrestrialBroadcastingType),
+      );
+      expect(snapshot.guide.services, hasLength(1));
+      expect(snapshot.sources[snapshot.guide.services.single], hasLength(2));
+
+      changed = true;
+      container.invalidate(epgGuideProvider(second));
+      await container.read(epgGuideProvider(second).future);
+      snapshot = container.read(multiEpgProvider(terrestrialBroadcastingType));
+      expect(snapshot.guide.services, hasLength(2));
+      expect(
+        snapshot.guide.services.map((s) => s.events.single.title),
+        containsAll(['番組', '別の番組情報']),
+      );
+      expect(
+        snapshot.sources.entries
+            .map((e) => (e.key.events.single.title, e.value.single.host))
+            .toSet(),
+        {('番組', first.host), ('別の番組情報', second.host)},
+      );
+
+      fail = true;
+      container.invalidate(epgGuideProvider(second));
+      await expectLater(
+        container.read(epgGuideProvider(second).future),
+        throwsStateError,
+      );
+      snapshot = container.read(multiEpgProvider(terrestrialBroadcastingType));
+      expect(
+        snapshot.guide.services.any((s) => s.events.single.title == '番組'),
+        isTrue,
+      );
+      expect(snapshot.errors.keys, contains(second));
+    },
+  );
+
+  test(
+    'aggregated reservations retain device and report partial failures',
+    () async {
+      const first = RegisteredNasne(
+        host: '192.0.2.1',
+        udn: 'uuid:first',
+        friendlyName: 'first',
+        macAddr: '00:11:22:33:44:55',
+      );
+      const second = RegisteredNasne(
+        host: '192.0.2.2',
+        udn: 'uuid:second',
+        friendlyName: 'second',
+        macAddr: '00:11:22:33:44:66',
+      );
+      var failSecond = false;
+      final container = ProviderContainer(
+        overrides: [
+          registrationStoreProvider.overrideWithValue(
+            InMemoryRegistrationStore(const [first, second]),
+          ),
+          schedulesProvider.overrideWith((ref, reg) async {
+            if (reg.host == second.host && failSecond) {
+              throw StateError('unavailable');
+            }
+            return [_schedule(id: '1', start: DateTime.utc(2026, 12, 1))];
+          }),
+        ],
+      );
+      addTearDown(container.dispose);
+      await container.read(registrationsProvider.future);
+      final subscription = container.listen(
+        allDeviceSchedulesProvider,
+        (_, _) {},
+      );
+      addTearDown(subscription.close);
+      await Future.wait([
+        container.read(schedulesProvider(first).future),
+        container.read(schedulesProvider(second).future),
+      ]);
+      var snapshot = container.read(allDeviceSchedulesProvider);
+      expect(
+        snapshot.schedules.map((s) => (s.reg.host, s.schedule.id)).toSet(),
+        {(first.host, '1'), (second.host, '1')},
+      );
+      failSecond = true;
+      container.invalidate(schedulesProvider(second));
+      await expectLater(
+        container.read(schedulesProvider(second).future),
+        throwsStateError,
+      );
+      snapshot = container.read(allDeviceSchedulesProvider);
+      expect(snapshot.schedules.any((s) => s.reg.host == first.host), isTrue);
+      expect(snapshot.errors.keys, contains(second));
+    },
+  );
+
   group('desiredMatchingEventId', () {
     test('reads the event id of the server-normalised list form', () {
       expect(desiredMatchingEventId('0x7880,0x7880,0xDE00,0x1234'), 0x1234);
@@ -125,6 +330,53 @@ void main() {
       duration: const Duration(minutes: 30),
       title: '番組',
     );
+
+    test('retains all reservations sharing a programme identity', () {
+      final first = _schedule(
+        id: '1',
+        start: start,
+        desiredMatchingId: '0x1111,0x2222,0x3333,0x0007',
+      );
+      final second = _schedule(
+        id: '1',
+        start: start,
+        desiredMatchingId: '0x1111,0x2222,0x3333,0x0007',
+      );
+      final index = EpgReservedIndex.fromSchedules([first, second]);
+      expect(index.schedulesFor(_channel, event), [first, second]);
+    });
+
+    test('a non-overlapping reservation does not hide a later match', () {
+      final wrongTime = _schedule(
+        start: start.add(const Duration(hours: 2)),
+        desiredMatchingId: '0x1111,0x2222,0x3333,0x0007',
+      );
+      final matching = _schedule(
+        start: start.add(const Duration(minutes: 5)),
+        desiredMatchingId: '0x1111,0x2222,0x3333,0x0007',
+      );
+      final index = EpgReservedIndex.fromSchedules([wrongTime, matching]);
+      expect(index.scheduleFor(_channel, event), same(matching));
+    });
+
+    test('cross-device matching requires the full broadcast identity', () {
+      final otherTransport = _schedule(
+        start: start,
+        desiredMatchingId: '0x1111,0x9999,0x3333,0x0007',
+      );
+      final unknown = _schedule(start: start);
+      final correct = _schedule(
+        start: start,
+        desiredMatchingId: '0x1111,0x2222,0x3333,0x0007',
+      );
+      final index = EpgReservedIndex.fromSchedules([
+        otherTransport,
+        unknown,
+        correct,
+      ], requireBroadcastIdentity: true);
+      expect(hasReservationBroadcastIdentity(unknown), isFalse);
+      expect(index.schedulesFor(_channel, event), [correct]);
+    });
 
     test('an event reservation matches by event id, whatever its start', () {
       final index = EpgReservedIndex.fromSchedules([
@@ -295,6 +547,171 @@ void main() {
   });
 
   group('guide grid', () {
+    testWidgets('different guides appear in distinct device-labelled columns', (
+      tester,
+    ) async {
+      tester.view.physicalSize = const Size(800, 844);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      const first = RegisteredNasne(
+        host: '192.0.2.1',
+        udn: 'uuid:one',
+        friendlyName: '同名 nasne',
+        macAddr: '00:11:22:33:44:55',
+      );
+      const second = RegisteredNasne(
+        host: '192.0.2.2',
+        udn: 'uuid:two',
+        friendlyName: '同名 nasne',
+        macAddr: '00:11:22:33:44:66',
+      );
+      final start = DateTime.now().toUtc();
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            registrationStoreProvider.overrideWithValue(
+              InMemoryRegistrationStore(const [first, second]),
+            ),
+            epgGuideProvider.overrideWith(
+              (ref, reg) async => EpgGuide(
+                broadcastingType: 2,
+                services: [
+                  EpgServiceGuide(
+                    channel: _channel,
+                    events: [
+                      EpgEvent(
+                        eventId: 1,
+                        start: start,
+                        duration: const Duration(hours: 1),
+                        title: reg.host == first.host ? '番組情報 1' : '番組情報 2',
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+            schedulesProvider.overrideWith((ref, reg) async => []),
+            channelLogosProvider.overrideWith((ref, reg) async => {}),
+            csChannelsProvider.overrideWith((ref, reg) async => []),
+          ],
+          child: const MaterialApp(home: EpgScreen()),
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(find.text('番組情報 1'), findsOneWidget);
+      expect(find.text('番組情報 2'), findsOneWidget);
+      await tester.tap(find.text('番組情報 2'));
+      await tester.pumpAndSettle();
+      expect(
+        tester
+            .widget<EpgEventDetailDialog>(find.byType(EpgEventDetailDialog))
+            .channelName,
+        contains('192.0.2.2'),
+      );
+    });
+
+    testWidgets(
+      'other devices mark reservations and deletion keeps ownership',
+      (tester) async {
+        tester.view.physicalSize = const Size(390, 844);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.reset);
+        const first = RegisteredNasne(
+          host: '192.0.2.1',
+          udn: 'uuid:one',
+          friendlyName: 'nasne 1',
+          macAddr: '00:11:22:33:44:55',
+        );
+        const second = RegisteredNasne(
+          host: '192.0.2.2',
+          udn: 'uuid:two',
+          friendlyName: 'nasne 2',
+          macAddr: '00:11:22:33:44:66',
+        );
+        final now = DateTime.now().toUtc();
+        final guide = EpgGuide(
+          broadcastingType: 2,
+          services: [
+            EpgServiceGuide(
+              channel: _channel,
+              events: [
+                EpgEvent(
+                  eventId: 1,
+                  start: now,
+                  duration: const Duration(minutes: 30),
+                  title: '共通番組',
+                ),
+              ],
+            ),
+          ],
+        );
+        final firstSchedules = _FakeSchedules([
+          _schedule(
+            id: '42',
+            start: now,
+            desiredMatchingId: '0x1111,0x2222,0x3333,0x0001',
+          ),
+        ]);
+        final secondSchedules = _FakeSchedules([
+          _schedule(
+            id: '42',
+            start: now,
+            desiredMatchingId: '0x1111,0x2222,0x3333,0x0001',
+          ),
+        ]);
+        DeviceServices bundle(_FakeSchedules schedules) => DeviceServices(
+          deviceInfo: _UnusedDeviceInfo(),
+          settings: _UnusedSettings(),
+          schedules: schedules,
+          titles: _UnusedTitles(),
+          metadata: _UnusedMetadata(),
+          live: _UnusedLive(),
+          playback: const UnsupportedPlaybackEngine(),
+        );
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              registrationStoreProvider.overrideWithValue(
+                InMemoryRegistrationStore(const [first, second]),
+              ),
+              epgGuideProvider.overrideWith((ref, r) async => guide),
+              channelLogosProvider.overrideWith(
+                (ref, r) async => const <int, List<int>>{},
+              ),
+              deviceServicesProvider.overrideWith(
+                (ref, r) => bundle(
+                  r.host == first.host ? firstSchedules : secondSchedules,
+                ),
+              ),
+            ],
+            child: const MaterialApp(home: EpgScreen()),
+          ),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 100));
+        final tile = tester.widget<Container>(
+          find
+              .ancestor(of: find.text('共通番組'), matching: find.byType(Container))
+              .first,
+        );
+        expect(tile.foregroundDecoration, isNotNull);
+        await tester.tap(find.text('共通番組'));
+        await tester.pumpAndSettle();
+        expect(find.text('予約済み: nasne 1 (192.0.2.1)'), findsOneWidget);
+        expect(find.text('予約済み: nasne 2 (192.0.2.2)'), findsOneWidget);
+        expect(find.text('録画予約'), findsOneWidget);
+        await tester.tap(find.text('予約を削除'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('nasne 2 (192.0.2.2)'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('削除'));
+        await tester.pumpAndSettle();
+        expect(firstSchedules.deletedIds, isEmpty);
+        expect(secondSchedules.deletedIds, ['42']);
+      },
+    );
+
     testWidgets('a reserved event tile is framed; an unreserved one is not', (
       tester,
     ) async {

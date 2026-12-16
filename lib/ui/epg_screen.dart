@@ -25,6 +25,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../app/providers.dart';
 import '../app/state.dart';
+import '../app/multi_epg.dart';
 import '../app/bs_epg_providers.dart';
 import '../app/cs_epg_providers.dart';
 import '../core/core.dart';
@@ -544,6 +545,7 @@ class _EpgScreenState extends ConsumerState<EpgScreen> {
   @override
   Widget build(BuildContext context) {
     final reg = ref.watch(selectedRegistrationProvider);
+    final registrations = ref.watch(registrationsProvider).value ?? const [];
     final layout = EpgHeaderLayout.forSize(MediaQuery.sizeOf(context));
     final actions = <Widget>[
       if (reg != null)
@@ -559,8 +561,10 @@ class _EpgScreenState extends ConsumerState<EpgScreen> {
           icon: const Icon(Icons.refresh),
           tooltip: '更新',
           onPressed: () {
-            ref.invalidate(schedulesProvider(reg));
-            _invalidateBandProviders(reg, _selectedBand);
+            for (final device in registrations) {
+              ref.invalidate(schedulesProvider(device));
+              _invalidateBandProviders(device, _selectedBand);
+            }
           },
         ),
     ];
@@ -627,6 +631,7 @@ class _EpgScreenState extends ConsumerState<EpgScreen> {
         ref.invalidate(csEpgGuideProvider(reg));
         ref.invalidate(csChannelLogosProvider(reg));
       default:
+        ref.invalidate(channelsProvider(reg));
         ref.invalidate(epgGuideProvider(reg));
         ref.invalidate(channelLogosProvider(reg));
     }
@@ -634,11 +639,26 @@ class _EpgScreenState extends ConsumerState<EpgScreen> {
 
   Widget _buildBandGuide(RegisteredNasne reg, EpgHeaderLayout layout) {
     final band = _selectedBand;
-    final guideAsync = switch (band) {
-      bsBroadcastingType => ref.watch(bsEpgGuideProvider(reg)),
-      csBroadcastingType => ref.watch(csEpgGuideProvider(reg)),
-      _ => ref.watch(epgGuideProvider(reg)),
-    };
+    final registrations = ref.watch(registrationsProvider).value ?? const [];
+    final multiple = registrations.length > 1;
+    final allSchedules = multiple
+        ? ref.watch(allDeviceSchedulesProvider)
+        : null;
+    final multiGuide = multiple ? ref.watch(multiEpgProvider(band)) : null;
+    final AsyncValue<EpgGuide> guideAsync;
+    if (multiGuide != null) {
+      guideAsync = multiGuide.loadedCount > 0
+          ? AsyncData(multiGuide.guide)
+          : multiGuide.loading.isNotEmpty
+          ? const AsyncLoading()
+          : AsyncError(multiGuide.errors.values.first, StackTrace.current);
+    } else {
+      guideAsync = switch (band) {
+        bsBroadcastingType => ref.watch(bsEpgGuideProvider(reg)),
+        csBroadcastingType => ref.watch(csEpgGuideProvider(reg)),
+        _ => ref.watch(epgGuideProvider(reg)),
+      };
+    }
     final logos =
         switch (band) {
           bsBroadcastingType => ref.watch(bsChannelLogosProvider(reg)).value,
@@ -650,10 +670,11 @@ class _EpgScreenState extends ConsumerState<EpgScreen> {
     // channels (plan 169); the terrestrial and BS segments are
     // always shown, as before. A band that is already selected
     // keeps its segment even while its channel list is reloading.
-    final csChannels = ref.watch(csChannelsProvider(reg)).value;
-    final showCs =
-        (csChannels != null && csChannels.isNotEmpty) ||
-        band == csBroadcastingType;
+    final hasCsChannels = [
+      for (final device in multiple ? registrations : [reg])
+        ...ref.watch(csChannelsProvider(device)).value ?? const <Channel>[],
+    ].isNotEmpty;
+    final showCs = hasCsChannels || band == csBroadcastingType;
     // Reserved marking (plan 120): the same reservation list the
     // schedules tab shows, shared through schedulesProvider, so a
     // reservation created or deleted anywhere — including from
@@ -661,11 +682,59 @@ class _EpgScreenState extends ConsumerState<EpgScreen> {
     // invalidated. While the list is loading or failed the guide
     // simply shows no frames; it never blocks on it.
     final reservedIndex = EpgReservedIndex.fromSchedules(
-      ref.watch(schedulesProvider(reg)).value ?? const <RecordSchedule>[],
+      multiple
+          ? [for (final item in allSchedules!.schedules) item.schedule]
+          : ref.watch(schedulesProvider(reg)).value ?? const <RecordSchedule>[],
+      requireBroadcastIdentity: multiple,
     );
+    final names = ref.watch(nasneDisplayNamesProvider);
+    String deviceName(RegisteredNasne device) {
+      final index = registrations.indexWhere((r) => r.host == device.host);
+      return '${index < 0 ? '' : '${index + 1}. '}'
+          '${resolveNasneDisplayName(device, names)} (${device.host})';
+    }
+
+    final notices = <Widget>[
+      if (multiGuide != null && multiGuide.loading.isNotEmpty)
+        Text('番組表を取得中: ${multiGuide.loading.map(deviceName).join('、')}'),
+      if (multiGuide != null)
+        for (final entry in multiGuide.errors.entries)
+          ListTile(
+            title: Text('${deviceName(entry.key)} の番組表を取得できません'),
+            subtitle: Text(userMessageForError(entry.value)),
+            trailing: IconButton(
+              tooltip: '再試行',
+              icon: const Icon(Icons.refresh),
+              onPressed: () => _invalidateBandProviders(entry.key, band),
+            ),
+          ),
+      if (allSchedules != null && allSchedules.loading.isNotEmpty)
+        Text('予約を取得中: ${allSchedules.loading.map(deviceName).join('、')}'),
+      if (allSchedules != null && allSchedules.errors.isNotEmpty)
+        Padding(
+          padding: const EdgeInsets.all(8),
+          child: Text(
+            '予約を取得できない nasne があります: '
+            '${allSchedules.errors.keys.map(deviceName).join('、')}',
+          ),
+        ),
+      if (allSchedules != null &&
+          allSchedules.schedules.any(
+            (item) => !hasReservationBroadcastIdentity(item.schedule),
+          ))
+        const Padding(
+          padding: EdgeInsets.all(8),
+          child: Text('放送局を照合できない予約があります。予約一覧を確認してください'),
+        ),
+    ];
 
     return Column(
       children: [
+        if (notices.isNotEmpty)
+          ConstrainedBox(
+            constraints: BoxConstraints(maxHeight: layout.compact ? 70 : 150),
+            child: SingleChildScrollView(child: Column(children: notices)),
+          ),
         _CollapsibleChrome(
           hidden: layout.compact && _chromeHider.hidden,
           child: Padding(
@@ -721,6 +790,13 @@ class _EpgScreenState extends ConsumerState<EpgScreen> {
                 _GuideView(
                   layout: layout,
                   reg: reg,
+                  sources: multiGuide?.sources ?? const {},
+                  deviceName: deviceName,
+                  incompleteMessage: multiGuide?.loading.isNotEmpty == true
+                      ? '番組表を取得中です'
+                      : multiGuide?.errors.isNotEmpty == true
+                      ? '取得できなかった nasne があります'
+                      : null,
                   reservedIndex: reservedIndex,
                   reservedStyle: ref.watch(epgReservedStyleProvider),
                   zoomScale: _zoomScale,
@@ -730,15 +806,15 @@ class _EpgScreenState extends ConsumerState<EpgScreen> {
                     ref.watch(showSubchannelsProvider),
                   ),
                   hiddenGenres: ref.watch(hiddenEpgGenresProvider),
-                  onWatchEvent: (channel) => openLiveChannelForEpg(
+                  onWatchEvent: (device, channel) => openLiveChannelForEpg(
                     context,
                     ref,
-                    reg: reg,
+                    reg: device,
                     channel: channel,
                   ),
                   onDeleteReserved: (schedule) =>
                       deleteScheduleAndInvalidate(ref, reg, schedule),
-                  logos: logos,
+                  logos: multiple ? const {} : logos,
                   selectedDay: _selectedDay,
                   onSelectDay: (day) => setState(() {
                     _selectedDay = day;
@@ -828,6 +904,9 @@ class _GuideView extends StatefulWidget {
   const _GuideView({
     required this.layout,
     required this.reg,
+    required this.sources,
+    required this.deviceName,
+    required this.incompleteMessage,
     required this.reservedIndex,
     required this.reservedStyle,
     required this.zoomScale,
@@ -850,6 +929,9 @@ class _GuideView extends StatefulWidget {
 
   final EpgHeaderLayout layout;
   final RegisteredNasne reg;
+  final Map<EpgServiceGuide, List<RegisteredNasne>> sources;
+  final String Function(RegisteredNasne) deviceName;
+  final String? incompleteMessage;
 
   /// Which events already have a reservation (plan 120).
   final EpgReservedIndex reservedIndex;
@@ -870,7 +952,7 @@ class _GuideView extends StatefulWidget {
 
   /// Opens live viewing for a guide channel (plan 95);
   /// offered from the event detail while the event is on air.
-  final void Function(Channel channel) onWatchEvent;
+  final void Function(RegisteredNasne reg, Channel channel) onWatchEvent;
 
   /// Deletes the reservation covering a guide event
   /// (plan 124); wired by the screen to the device.
@@ -1016,7 +1098,7 @@ class _GuideViewState extends State<_GuideView> {
     final from = guide.from;
     final to = guide.to;
     if (from == null || to == null || guide.services.isEmpty) {
-      return const Center(child: Text('番組データがありません。'));
+      return Center(child: Text(widget.incompleteMessage ?? '番組データがありません。'));
     }
     final firstDay = _EpgScreenState._jstDateOf(from);
     final lastDay = _EpgScreenState._jstDateOf(
@@ -1138,10 +1220,23 @@ class _GuideViewState extends State<_GuideView> {
                             gridController: gridController,
                             viewportWidth: constraints.maxWidth,
                             cache: _cache,
+                            sourceLabels: {
+                              for (final entry in widget.sources.entries)
+                                entry.key: entry.value
+                                    .map(widget.deviceName)
+                                    .join('、'),
+                            },
                           ),
                           Expanded(
                             child: _DayGrid(
                               reg: reg,
+                              sources: widget.sources,
+                              sourceLabels: {
+                                for (final entry in widget.sources.entries)
+                                  entry.key: entry.value
+                                      .map(widget.deviceName)
+                                      .join('、'),
+                              },
                               guide: guide,
                               reservedIndex: reservedIndex,
                               reservedStyle: reservedStyle,
@@ -1239,6 +1334,7 @@ class _ChannelHeader extends StatefulWidget {
     required this.gridController,
     required this.viewportWidth,
     required this.cache,
+    required this.sourceLabels,
   });
 
   final EpgHeaderLayout layout;
@@ -1248,6 +1344,7 @@ class _ChannelHeader extends StatefulWidget {
   final ScrollController gridController;
   final double viewportWidth;
   final EpgGridCache cache;
+  final Map<EpgServiceGuide, String> sourceLabels;
 
   @override
   State<_ChannelHeader> createState() => _ChannelHeaderState();
@@ -1337,6 +1434,14 @@ class _ChannelHeaderState extends State<_ChannelHeader> {
                           ),
                           textAlign: TextAlign.center,
                         ),
+                        if (widget.sourceLabels[services[i]] case final label?)
+                          Text(
+                            label,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: theme.textTheme.labelSmall,
+                            textAlign: TextAlign.center,
+                          ),
                       ],
                     ),
                   ),
@@ -1474,6 +1579,8 @@ class _TimeRulerState extends State<_TimeRuler> {
 class _DayGrid extends StatefulWidget {
   const _DayGrid({
     required this.reg,
+    required this.sources,
+    required this.sourceLabels,
     required this.guide,
     required this.reservedIndex,
     required this.reservedStyle,
@@ -1493,13 +1600,15 @@ class _DayGrid extends StatefulWidget {
   });
 
   final RegisteredNasne reg;
+  final Map<EpgServiceGuide, List<RegisteredNasne>> sources;
+  final Map<EpgServiceGuide, String> sourceLabels;
   final EpgGuide guide;
   final EpgReservedIndex reservedIndex;
   final EpgReservedStyle reservedStyle;
   final EpgZoomMetrics metrics;
   final List<EpgServiceGuide> services;
   final Set<int> hiddenGenres;
-  final void Function(Channel channel) onWatchEvent;
+  final void Function(RegisteredNasne reg, Channel channel) onWatchEvent;
 
   /// Deletes the reservation covering a guide event
   /// (plan 124); wired by the screen to the device.
@@ -1678,8 +1787,12 @@ class _DayGridState extends State<_DayGrid> {
                                 ),
                                 event: event,
                                 channel: services[i].channel,
-                                channelName: services[i].channel.serviceName,
-                                reg: reg,
+                                channelName:
+                                    widget.sourceLabels[services[i]] == null
+                                    ? services[i].channel.serviceName
+                                    : '${services[i].channel.serviceName} '
+                                          '(${widget.sourceLabels[services[i]]})',
+                                reg: widget.sources[services[i]]?.first ?? reg,
                                 timelineStart: timelineStart,
                                 totalMinutes: totalMinutes,
                                 suppressed: epgGenreSuppressed(
@@ -1692,13 +1805,17 @@ class _DayGridState extends State<_DayGrid> {
                                 ),
                                 reservedStyle: reservedStyle,
                                 metrics: metrics,
+                                multiDeviceReservations:
+                                    reservedIndex.requireBroadcastIdentity,
                                 reservedSchedule: reservedIndex.scheduleFor(
                                   services[i].channel,
                                   event,
                                 ),
                                 onDeleteReserved: onDeleteReserved,
-                                onWatch: () =>
-                                    onWatchEvent(services[i].channel),
+                                onWatch: () => onWatchEvent(
+                                  widget.sources[services[i]]?.first ?? reg,
+                                  services[i].channel,
+                                ),
                               ),
                           ],
                         ),
@@ -1741,6 +1858,7 @@ class _EventTile extends StatelessWidget {
     required this.reserved,
     required this.reservedStyle,
     required this.reservedSchedule,
+    required this.multiDeviceReservations,
     required this.onDeleteReserved,
     required this.onWatch,
     required this.metrics,
@@ -1781,6 +1899,7 @@ class _EventTile extends StatelessWidget {
   /// one (plan 124): the detail dialog offers deleting it
   /// instead of a new reservation.
   final RecordSchedule? reservedSchedule;
+  final bool multiDeviceReservations;
 
   /// Deletes [reservedSchedule] on the device (plan 124).
   final Future<void> Function(RecordSchedule schedule) onDeleteReserved;
@@ -1888,6 +2007,7 @@ class _EventTile extends StatelessWidget {
                     channelName: channelName,
                     event: event,
                     onWatch: onWatch,
+                    multiDeviceReservations: multiDeviceReservations,
                     reservedSchedule: reservedSchedule,
                     onDeleteReserved: onDeleteReserved,
                   ),
@@ -2009,6 +2129,7 @@ void showEpgEventDetail(
   required String channelName,
   required EpgEvent event,
   VoidCallback? onWatch,
+  bool multiDeviceReservations = false,
   RecordSchedule? reservedSchedule,
   Future<void> Function(RecordSchedule schedule)? onDeleteReserved,
 }) {
@@ -2017,38 +2138,142 @@ void showEpgEventDetail(
       onWatch != null && !event.start.isAfter(now) && event.end.isAfter(now);
   showDialog<void>(
     context: context,
-    builder: (dialogContext) => EpgEventDetailDialog(
-      event: event,
-      channelName: channelName,
-      onReserve: event.end.isAfter(now)
-          ? () {
-              Navigator.of(dialogContext).pop();
-              Navigator.of(context).push(
-                MaterialPageRoute<void>(
-                  builder: (_) => ScheduleFormPage.fromEpg(
-                    reg,
-                    channel: channel,
-                    event: event,
-                  ),
-                ),
+    builder: (dialogContext) => !multiDeviceReservations
+        ? EpgEventDetailDialog(
+            event: event,
+            channelName: channelName,
+            onReserve: event.end.isAfter(now)
+                ? () {
+                    Navigator.of(dialogContext).pop();
+                    Navigator.of(context).push(
+                      MaterialPageRoute<void>(
+                        builder: (_) => ScheduleFormPage.fromEpg(
+                          reg,
+                          channel: channel,
+                          event: event,
+                        ),
+                      ),
+                    );
+                  }
+                : null,
+            onWatch: watchable
+                ? () {
+                    Navigator.of(dialogContext).pop();
+                    onWatch();
+                  }
+                : null,
+            onDeleteReservation:
+                reservedSchedule != null && onDeleteReserved != null
+                ? () => _deleteReservedFromDetail(
+                    context,
+                    dialogContext,
+                    reservedSchedule,
+                    onDeleteReserved,
+                  )
+                : null,
+          )
+        : Consumer(
+            builder: (context, ref, _) {
+              final registrations =
+                  ref.watch(registrationsProvider).value ?? const [];
+              final multiple = registrations.length > 1;
+              final allSchedules = ref.watch(allDeviceSchedulesProvider);
+              final matches = <DeviceSchedule>[
+                for (final item in allSchedules.schedules)
+                  if (EpgReservedIndex.fromSchedules([
+                    item.schedule,
+                  ], requireBroadcastIdentity: true).isReserved(channel, event))
+                    item,
+              ];
+              final names = ref.watch(nasneDisplayNamesProvider);
+              String deviceName(RegisteredNasne device) =>
+                  '${resolveNasneDisplayName(device, names)} (${device.host})';
+              return EpgEventDetailDialog(
+                event: event,
+                channelName: channelName,
+                reservationDeviceNames: [
+                  for (final item in matches) deviceName(item.reg),
+                ],
+                allowAdditionalReservation: multiple,
+                onReserve: event.end.isAfter(now)
+                    ? () {
+                        Navigator.of(dialogContext).pop();
+                        Navigator.of(context).push(
+                          MaterialPageRoute<void>(
+                            builder: (_) => ScheduleFormPage.fromEpg(
+                              reg,
+                              channel: channel,
+                              event: event,
+                            ),
+                          ),
+                        );
+                      }
+                    : null,
+                onWatch: watchable
+                    ? () {
+                        Navigator.of(dialogContext).pop();
+                        onWatch();
+                      }
+                    : null,
+                onDeleteReservation: matches.isEmpty
+                    ? null
+                    : () async {
+                        final DeviceSchedule? target;
+                        if (matches.length == 1) {
+                          target = matches.single;
+                        } else {
+                          target = await showDialog<DeviceSchedule>(
+                            context: dialogContext,
+                            builder: (context) => SimpleDialog(
+                              title: const Text('削除する予約を選択'),
+                              children: [
+                                for (final item in matches)
+                                  SimpleDialogOption(
+                                    onPressed: () =>
+                                        Navigator.pop(context, item),
+                                    child: Text(deviceName(item.reg)),
+                                  ),
+                              ],
+                            ),
+                          );
+                        }
+                        if (target == null || !dialogContext.mounted) {
+                          return;
+                        }
+                        final confirmed = await confirmDialog(
+                          dialogContext,
+                          title: '予約を削除',
+                          message: '${deviceName(target.reg)} の予約を削除しますか？',
+                        );
+                        if (confirmed != true || !dialogContext.mounted) {
+                          return;
+                        }
+                        try {
+                          await deleteScheduleAndInvalidate(
+                            ref,
+                            target.reg,
+                            target.schedule,
+                          );
+                        } on NasneError catch (e) {
+                          if (context.mounted) {
+                            showSnack(
+                              context,
+                              '${deviceName(target.reg)}: ${userMessageForError(e)}',
+                            );
+                          }
+                          return;
+                        }
+                        if (context.mounted && dialogContext.mounted) {
+                          Navigator.of(dialogContext).pop();
+                          showSnack(
+                            context,
+                            '${deviceName(target.reg)} の予約を削除しました',
+                          );
+                        }
+                      },
               );
-            }
-          : null,
-      onWatch: watchable
-          ? () {
-              Navigator.of(dialogContext).pop();
-              onWatch();
-            }
-          : null,
-      onDeleteReservation: reservedSchedule != null && onDeleteReserved != null
-          ? () => _deleteReservedFromDetail(
-              context,
-              dialogContext,
-              reservedSchedule,
-              onDeleteReserved,
-            )
-          : null,
-    ),
+            },
+          ),
   );
 }
 
@@ -2093,6 +2318,8 @@ class EpgEventDetailDialog extends StatelessWidget {
     this.onReserve,
     this.onWatch,
     this.onDeleteReservation,
+    this.reservationDeviceNames = const [],
+    this.allowAdditionalReservation = false,
   });
 
   final EpgEvent event;
@@ -2111,6 +2338,8 @@ class EpgEventDetailDialog extends StatelessWidget {
   /// action — a reserved event is un-reserved from here,
   /// not reserved twice.
   final VoidCallback? onDeleteReservation;
+  final List<String> reservationDeviceNames;
+  final bool allowAdditionalReservation;
 
   @override
   Widget build(BuildContext context) {
@@ -2132,6 +2361,7 @@ class EpgEventDetailDialog extends StatelessWidget {
           mainAxisSize: MainAxisSize.min,
           children: [
             Text(channelName, style: theme.textTheme.bodySmall),
+            for (final name in reservationDeviceNames) Text('予約済み: $name'),
             // The title's attribute marks as badges under
             // the channel name (epg_title_badges.dart).
             if (event.title != null &&
@@ -2202,10 +2432,11 @@ class EpgEventDetailDialog extends StatelessWidget {
             onPressed: onDeleteReservation,
             icon: const Icon(Icons.delete_outline, size: 18),
             label: const Text('予約を削除'),
-          )
-        else if (onReserve != null)
+          ),
+        if (onReserve != null &&
+            (onDeleteReservation == null || allowAdditionalReservation))
           FilledButton.icon(
-            autofocus: tv,
+            autofocus: tv && onDeleteReservation == null,
             onPressed: onReserve,
             icon: const Icon(Icons.fiber_manual_record, size: 18),
             label: const Text('録画予約'),

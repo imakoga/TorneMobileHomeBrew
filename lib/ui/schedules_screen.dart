@@ -34,10 +34,13 @@ class SchedulesScreen extends ConsumerStatefulWidget {
 
 class _SchedulesScreenState extends ConsumerState<SchedulesScreen> {
   String? _selectedId;
+  (String, String)? _selectedDeviceSchedule;
 
   @override
   Widget build(BuildContext context) {
     final reg = ref.watch(selectedRegistrationProvider);
+    final registrations = ref.watch(registrationsProvider).value ?? const [];
+    final multiple = registrations.length > 1;
     return Scaffold(
       appBar: AppBar(
         title: const Text('予約'),
@@ -53,7 +56,11 @@ class _SchedulesScreenState extends ConsumerState<SchedulesScreen> {
             IconButton(
               icon: const Icon(Icons.refresh),
               tooltip: '更新',
-              onPressed: () => ref.invalidate(schedulesProvider(reg)),
+              onPressed: () {
+                for (final device in registrations) {
+                  ref.invalidate(schedulesProvider(device));
+                }
+              },
             ),
         ],
       ),
@@ -70,6 +77,27 @@ class _SchedulesScreenState extends ConsumerState<SchedulesScreen> {
           ? NoDeviceView(
               onRegister: () =>
                   ref.read(tabIndexProvider.notifier).select(AppTabs.settings),
+            )
+          : multiple
+          ? _AllScheduleList(
+              selected: _selectedDeviceSchedule,
+              onSelect: (device, schedule, twoPane) {
+                if (twoPane) {
+                  setState(
+                    () => _selectedDeviceSchedule = (device.host, schedule.id),
+                  );
+                } else {
+                  Navigator.of(context).push(
+                    MaterialPageRoute(
+                      builder: (_) => ScheduleDetailPage(
+                        reg: device,
+                        scheduleId: schedule.id,
+                      ),
+                    ),
+                  );
+                }
+              },
+              onDeleted: () => setState(() => _selectedDeviceSchedule = null),
             )
           : _ScheduleList(
               reg: reg,
@@ -88,6 +116,167 @@ class _SchedulesScreenState extends ConsumerState<SchedulesScreen> {
               },
               onDeleted: () => setState(() => _selectedId = null),
             ),
+    );
+  }
+}
+
+class _AllScheduleList extends ConsumerWidget {
+  const _AllScheduleList({
+    required this.selected,
+    required this.onSelect,
+    required this.onDeleted,
+  });
+
+  final (String, String)? selected;
+  final void Function(RegisteredNasne, RecordSchedule, bool) onSelect;
+  final VoidCallback onDeleted;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final result = ref.watch(allDeviceSchedulesProvider);
+    final names = ref.watch(nasneDisplayNamesProvider);
+    final channelsByDevice = <String, List<Channel>>{};
+    final groupsByDevice = <String, Map<String, WeeklyScheduleGroup>>{};
+    for (final reg
+        in ref.watch(registrationsProvider).value ??
+            const <RegisteredNasne>[]) {
+      final schedules = [
+        for (final item in result.schedules)
+          if (item.reg.host == reg.host) item.schedule,
+      ];
+      channelsByDevice[reg.host] = [
+        ...ref.watch(channelsProvider(reg)).value ?? const <Channel>[],
+        if (schedules.any(
+          (s) => s.channel.broadcastingType == bsBroadcastingType,
+        ))
+          ...ref.watch(bsChannelsProvider(reg)).value ?? const <Channel>[],
+        if (schedules.any(
+          (s) => s.channel.broadcastingType == csBroadcastingType,
+        ))
+          ...ref.watch(csChannelsProvider(reg)).value ?? const <Channel>[],
+      ];
+      groupsByDevice[reg.host] = weeklyScheduleGroups(schedules);
+    }
+    String deviceName(RegisteredNasne reg) =>
+        '${resolveNasneDisplayName(reg, names)} (${reg.host})';
+    final notices = <Widget>[
+      if (result.loading.isNotEmpty)
+        Padding(
+          padding: const EdgeInsets.all(8),
+          child: Text('予約を取得中: ${result.loading.map(deviceName).join('、')}'),
+        ),
+      for (final entry in result.errors.entries)
+        ListTile(
+          leading: const Icon(Icons.error_outline),
+          title: Text('${deviceName(entry.key)} の予約を取得できません'),
+          subtitle: Text(userMessageForError(entry.value)),
+          trailing: IconButton(
+            icon: const Icon(Icons.refresh),
+            tooltip: '再試行',
+            onPressed: () => ref.invalidate(schedulesProvider(entry.key)),
+          ),
+        ),
+    ];
+    return Column(
+      children: [
+        if (notices.isNotEmpty)
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxHeight: 150),
+            child: SingleChildScrollView(child: Column(children: notices)),
+          ),
+        Expanded(
+          child: result.schedules.isEmpty
+              ? Center(
+                  child: Text(
+                    result.loading.isNotEmpty
+                        ? '読み込み中…'
+                        : result.errors.isNotEmpty
+                        ? '取得できなかった nasne があります'
+                        : '予約はありません',
+                  ),
+                )
+              : LayoutBuilder(
+                  builder: (context, constraints) {
+                    final twoPane = constraints.maxWidth >= twoPaneBreakpoint;
+                    DeviceSchedule? selectedSchedule;
+                    for (final item in result.schedules) {
+                      if ((item.reg.host, item.schedule.id) == selected) {
+                        selectedSchedule = item;
+                        break;
+                      }
+                    }
+                    final list = ListView.builder(
+                      itemCount: result.schedules.length,
+                      itemBuilder: (context, index) {
+                        final item = result.schedules[index];
+                        final schedule = item.schedule;
+                        final condition = recurrenceConditionLabel(
+                          schedule.conditionId,
+                        );
+                        final weeklyGroup =
+                            groupsByDevice[item.reg.host]?[schedule.id];
+                        final channelName = channelDisplayName(
+                          channelsByDevice[item.reg.host] ?? const <Channel>[],
+                          schedule.channel,
+                        );
+                        return ListTile(
+                          selected: (item.reg.host, schedule.id) == selected,
+                          leading: ChannelIdentity(
+                            reg: item.reg,
+                            channel: schedule.channel,
+                          ),
+                          title: Text(
+                            schedule.title ?? channelName,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                          subtitle: Text(
+                            '${deviceName(item.reg)}\n'
+                            '${formatDateTimeWithWeekdayJst(schedule.start)} '
+                            '${formatTimeJst(schedule.start)}〜'
+                            '${formatTimeJst(schedule.end)}'
+                            ' (${formatDurationSeconds(schedule.durationSeconds)})'
+                            ' 画質 ${qualityModeLabel(schedule.desiredQualityMode)}'
+                            '${condition.isNotEmpty
+                                ? ' $condition'
+                                : weeklyGroup == null
+                                ? ''
+                                : ' 毎週 ${weeklyGroup.occurrenceOf(schedule.id)}/${weeklyGroup.total}'}'
+                            '${schedule.title != null ? ' $channelName' : ''}',
+                          ),
+                          trailing: schedule.priorityFlag != 0
+                              ? const Icon(Icons.priority_high, size: 18)
+                              : null,
+                          onTap: () => onSelect(item.reg, schedule, twoPane),
+                        );
+                      },
+                    );
+                    if (!twoPane) return list;
+                    final active = selectedSchedule;
+                    return Row(
+                      children: [
+                        Expanded(flex: 5, child: list),
+                        const VerticalDivider(thickness: 1, width: 1),
+                        Expanded(
+                          flex: 6,
+                          child: active == null
+                              ? const Center(child: Text('予約を選択してください'))
+                              : ScheduleDetailView(
+                                  reg: active.reg,
+                                  schedule: active.schedule,
+                                  weeklyGroup:
+                                      groupsByDevice[active.reg.host]?[active
+                                          .schedule
+                                          .id],
+                                  onDeleted: onDeleted,
+                                ),
+                        ),
+                      ],
+                    );
+                  },
+                ),
+        ),
+      ],
     );
   }
 }
@@ -276,6 +465,8 @@ class ScheduleDetailView extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final s = schedule;
+    final multiple = (ref.watch(registrationsProvider).value?.length ?? 0) > 1;
+    final names = ref.watch(nasneDisplayNamesProvider);
     // A device-native recurring reservation (plan 201): the
     // device owns its start time (it rolls forward after every
     // broadcast), and the time-change flow — delete + create —
@@ -297,6 +488,11 @@ class ScheduleDetailView extends ConsumerWidget {
     return ListView(
       padding: const EdgeInsets.all(16),
       children: [
+        if (multiple)
+          FieldRow(
+            label: 'nasne',
+            value: '${resolveNasneDisplayName(reg, names)} (${reg.host})',
+          ),
         // TV: the head rows are display-only; the heading block
         // holds focus (TvFocusAnchor) so D-pad traversal can
         // scroll back to the top of the detail (plan 123). The
@@ -425,10 +621,14 @@ class ScheduleDetailView extends ConsumerWidget {
 
   Future<void> _delete(BuildContext context, WidgetRef ref) async {
     final s = schedule;
+    final multiple = (ref.read(registrationsProvider).value?.length ?? 0) > 1;
+    final names = ref.read(nasneDisplayNamesProvider);
     final ok = await confirmDialog(
       context,
       title: '予約を削除',
-      message: '${formatDateTimeWithWeekdayJst(s.start)} の予約を削除しますか？',
+      message:
+          '${multiple ? '${resolveNasneDisplayName(reg, names)} (${reg.host}) の' : ''}'
+          '${formatDateTimeWithWeekdayJst(s.start)} の予約を削除しますか？',
     );
     if (!ok) return;
     try {
@@ -437,7 +637,13 @@ class ScheduleDetailView extends ConsumerWidget {
           .schedules
           .deleteSchedule(s.id);
     } on NasneError catch (e) {
-      if (context.mounted) showSnack(context, userMessageForError(e));
+      if (context.mounted) {
+        showSnack(
+          context,
+          '${multiple ? '${resolveNasneDisplayName(reg, names)} (${reg.host}): ' : ''}'
+          '${userMessageForError(e)}',
+        );
+      }
       return;
     }
     ref.invalidate(schedulesProvider(reg));
@@ -453,10 +659,13 @@ class ScheduleDetailView extends ConsumerWidget {
     if (group == null) return;
     final first = group.schedules.first;
     final last = group.schedules.last;
+    final multiple = (ref.read(registrationsProvider).value?.length ?? 0) > 1;
+    final names = ref.read(nasneDisplayNamesProvider);
     final ok = await confirmDialog(
       context,
       title: '毎週予約をすべて削除',
       message:
+          '${multiple ? '${resolveNasneDisplayName(reg, names)} (${reg.host}) の' : ''}'
           '${formatDateTimeWithWeekdayJst(first.start)} から '
           '${formatDateTimeWithWeekdayJst(last.start)} までの'
           '毎週予約 ${group.total} 件をすべて削除しますか？',
@@ -477,6 +686,7 @@ class ScheduleDetailView extends ConsumerWidget {
         builder: (context) => AlertDialog(
           title: const Text('毎週予約を一部削除できませんでした'),
           content: Text(
+            '${multiple ? '${resolveNasneDisplayName(reg, names)} (${reg.host})\n' : ''}'
             '削除 ${result.deleted.length} 件です。\n'
             '${formatDateTimeWithWeekdayJst(result.failed!.start)} の回で'
             '失敗しました（${userMessageForError(result.error!)}）。'

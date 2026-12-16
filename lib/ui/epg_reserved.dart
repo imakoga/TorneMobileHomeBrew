@@ -78,6 +78,19 @@ int? desiredMatchingEventId(String desiredMatchingId) {
   }
 }
 
+bool hasReservationBroadcastIdentity(RecordSchedule schedule) {
+  final parts = schedule.desiredMatchingId.split(',');
+  if (parts.length != 4) return false;
+  try {
+    for (final part in parts.take(3)) {
+      ScheduleChannel.parseServiceId(part);
+    }
+    return true;
+  } on FormatException {
+    return false;
+  }
+}
+
 /// The decoration framing a reserved tile, or null for
 /// an unreserved one. Used as the foreground decoration
 /// of a box around the tile, so it paints over the
@@ -147,7 +160,10 @@ class EpgReservedDot extends StatelessWidget {
 /// The set of guide events covered by a reservation
 /// list, as lookup keys for the guide grid.
 class EpgReservedIndex {
-  EpgReservedIndex.fromSchedules(List<RecordSchedule> schedules) {
+  EpgReservedIndex.fromSchedules(
+    List<RecordSchedule> schedules, {
+    this.requireBroadcastIdentity = false,
+  }) {
     for (final s in schedules) {
       final bt = s.channel.broadcastingType;
       final sid = s.channel.serviceId;
@@ -158,21 +174,25 @@ class EpgReservedIndex {
       // joins neither index, so the tile that happens to
       // share the listed start is not framed as reserved.
       if (eventId == weeklyTargetNotFoundEventId) continue;
-      _byStart.putIfAbsent((bt, sid, s.start.millisecondsSinceEpoch), () => s);
+      _byStart
+          .putIfAbsent((bt, sid, s.start.millisecondsSinceEpoch), () => [])
+          .add(s);
       if (eventId != null && eventId != 0) {
-        _byEvent.putIfAbsent((bt, sid, eventId), () => s);
+        _byEvent.putIfAbsent((bt, sid, eventId), () => []).add(s);
       }
     }
   }
 
+  final bool requireBroadcastIdentity;
+
   /// (broadcastingType, serviceId, eventId) of every
   /// event reservation, with the reservation itself.
-  final Map<(int, int, int), RecordSchedule> _byEvent = {};
+  final Map<(int, int, int), List<RecordSchedule>> _byEvent = {};
 
   /// (broadcastingType, serviceId, start epoch ms) of
   /// every reservation, event and manual alike, with the
   /// reservation itself.
-  final Map<(int, int, int), RecordSchedule> _byStart = {};
+  final Map<(int, int, int), List<RecordSchedule>> _byStart = {};
 
   bool get isEmpty => _byEvent.isEmpty && _byStart.isEmpty;
 
@@ -198,17 +218,49 @@ class EpgReservedIndex {
   /// instance, so deleting it deletes exactly what the
   /// guide marked (plan 124).
   RecordSchedule? scheduleFor(Channel channel, EpgEvent event) {
+    final matches = schedulesFor(channel, event);
+    return matches.isEmpty ? null : matches.first;
+  }
+
+  /// Every matching reservation, including overlapping entries on different
+  /// devices. The caller retains the device associated with each list.
+  List<RecordSchedule> schedulesFor(Channel channel, EpgEvent event) {
     final byEvent =
-        _byEvent[(channel.broadcastingType, channel.serviceId, event.eventId)];
-    if (byEvent != null &&
-        byEvent.start.isBefore(event.end) &&
-        event.start.isBefore(byEvent.end)) {
-      return byEvent;
+        _byEvent[(
+          channel.broadcastingType,
+          channel.serviceId,
+          event.eventId,
+        )] ??
+        const <RecordSchedule>[];
+    final byStart =
+        _byStart[(
+          channel.broadcastingType,
+          channel.serviceId,
+          event.start.millisecondsSinceEpoch,
+        )] ??
+        const <RecordSchedule>[];
+    return {
+      for (final schedule in byEvent)
+        if (_matchesBroadcast(schedule, channel) &&
+            schedule.start.isBefore(event.end) &&
+            event.start.isBefore(schedule.end))
+          schedule,
+      for (final schedule in byStart)
+        if (_matchesBroadcast(schedule, channel)) schedule,
+    }.toList();
+  }
+
+  bool _matchesBroadcast(RecordSchedule schedule, Channel channel) {
+    if (!requireBroadcastIdentity) return true;
+    final parts = schedule.desiredMatchingId.split(',');
+    if (!hasReservationBroadcastIdentity(schedule)) return false;
+    try {
+      return ScheduleChannel.parseServiceId(parts[0]) == channel.networkId &&
+          ScheduleChannel.parseServiceId(parts[1]) ==
+              channel.transportStreamId &&
+          ScheduleChannel.parseServiceId(parts[2]) == channel.serviceId;
+    } on FormatException {
+      return false;
     }
-    return _byStart[(
-      channel.broadcastingType,
-      channel.serviceId,
-      event.start.millisecondsSinceEpoch,
-    )];
   }
 }

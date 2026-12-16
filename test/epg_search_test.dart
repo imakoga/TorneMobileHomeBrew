@@ -294,6 +294,65 @@ void main() {
   });
 
   group('EpgSearchScreen', () {
+    testWidgets('different device programme information stays identifiable', (
+      tester,
+    ) async {
+      const other = RegisteredNasne(
+        host: '192.0.2.2',
+        udn: 'uuid:other',
+        friendlyName: '別の nasne',
+        macAddr: '00:11:22:33:44:66',
+      );
+      final start = DateTime.now().toUtc().add(const Duration(days: 1));
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            registrationStoreProvider.overrideWithValue(
+              InMemoryRegistrationStore(const [_reg, other]),
+            ),
+            epgGuideProvider.overrideWith(
+              (ref, reg) async => EpgGuide(
+                broadcastingType: 2,
+                services: [
+                  EpgServiceGuide(
+                    channel: _channel(1, 'テスト局'),
+                    events: [
+                      _event(
+                        7,
+                        start,
+                        title: reg.host == _reg.host ? '番組情報 1台目' : '番組情報 2台目',
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+            bsEpgGuideProvider.overrideWith(
+              (ref, reg) async =>
+                  const EpgGuide(broadcastingType: 3, services: []),
+            ),
+            csEpgGuideProvider.overrideWith(
+              (ref, reg) async =>
+                  const EpgGuide(broadcastingType: 4, services: []),
+            ),
+            schedulesProvider.overrideWith((ref, reg) async => []),
+          ],
+          child: const MaterialApp(home: EpgSearchScreen(reg: _reg)),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField), '番組情報');
+      await tester.pump(const Duration(milliseconds: 250));
+      expect(find.text('番組情報 1台目'), findsOneWidget);
+      expect(find.text('番組情報 2台目'), findsOneWidget);
+      await tester.tap(find.text('番組情報 2台目'));
+      await tester.pumpAndSettle();
+      final dialog = tester.widget<EpgEventDetailDialog>(
+        find.byType(EpgEventDetailDialog),
+      );
+      expect(dialog.channelName, contains('別の nasne (192.0.2.2)'));
+    });
+
     EpgGuide futureGuide() {
       final start = DateTime.now().toUtc().add(const Duration(days: 1));
       return EpgGuide(
