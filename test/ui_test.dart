@@ -431,104 +431,6 @@ class FakeTitles implements TitleCatalogService {
   }) async => chaptersByTitle[id] ?? const [];
 }
 
-/// Records the res it was asked to play, then fails with a
-/// validation error so the detail view shows the credential
-/// guidance dialog instead of navigating to the player screen
-/// (plan 33).
-class RecordingPlaybackEngine implements PlaybackEngine {
-  RecordedTitle? lastTitle;
-  TitleRes? lastRes;
-  int startCalls = 0;
-  LiveChannel? lastLiveChannel;
-  TitleRes? lastLiveRes;
-  int liveStartCalls = 0;
-
-  /// When set, startPlayback waits on this gate before failing,
-  /// simulating a start that is still in flight (plan 35).
-  Completer<void>? startGate;
-
-  @override
-  bool get isSupported => true;
-
-  @override
-  Future<PlaybackSession> startPlayback(
-    RecordedTitle title,
-    TitleRes res,
-  ) async {
-    startCalls++;
-    lastTitle = title;
-    lastRes = res;
-    final gate = startGate;
-    if (gate != null) await gate.future;
-    throw NasneError.validation('test:playback', 'テスト用の検証エラー');
-  }
-
-  @override
-  Future<PlaybackSession> startLivePlayback(
-    LiveChannel channel,
-    TitleRes res,
-  ) async {
-    liveStartCalls++;
-    lastLiveChannel = channel;
-    lastLiveRes = res;
-    final gate = startGate;
-    if (gate != null) await gate.future;
-    throw NasneError.validation('test:playback', 'テスト用の検証エラー');
-  }
-}
-
-/// Two terrestrial live channels (plan 39): the first offers a
-/// mobile resource alongside the original, the second does not.
-/// They sit on different transport streams, so neither is the
-/// other's subchannel (plan 95: the guide's subchannel switch
-/// applies to this list, and these tests are about the detail
-/// view, not about subchannel hiding).
-class FakeLiveCatalog implements LiveCatalogService {
-  static TitleRes liveRes(String svid, String quality) => TitleRes(
-    url:
-        'http://192.0.2.10:58890/web/video/ch?nid=7880&tsid=7880'
-        '&svid=$svid&quality=$quality',
-    protocolInfo: 'http-get:*:application/x-dtcp1:*',
-    quality: quality,
-  );
-
-  static final bands = [
-    LiveBand(
-      containerId: '0/video/LiveTuner/DTTB',
-      title: '地上デジタル',
-      channels: [
-        LiveChannel(
-          id: '0/video/LiveTuner/DTTB/ch?nid=7880&tsid=7880&svid=de00',
-          bandId: '0/video/LiveTuner/DTTB',
-          networkId: 0x7880,
-          transportStreamId: 0x7880,
-          serviceId: 0xde00,
-          channelName: 'テスト放送１',
-          genre: 'ニュース／報道',
-          programTitle: 'ライブ番組A',
-          description: 'ライブ概要A',
-          programStart: DateTime.parse('2026-11-17T14:05:00+09:00'),
-          programEnd: DateTime.parse('2026-11-17T14:50:00+09:00'),
-          res: [liveRes('de00', 'dr'), liveRes('de00', 'mobile')],
-        ),
-        LiveChannel(
-          id: '0/video/LiveTuner/DTTB/ch?nid=7880&tsid=7881&svid=de08',
-          bandId: '0/video/LiveTuner/DTTB',
-          networkId: 0x7880,
-          transportStreamId: 0x7881,
-          serviceId: 0xde08,
-          channelName: 'テスト放送２',
-          programTitle: 'ライブ番組B',
-          res: [liveRes('de08', 'dr')],
-        ),
-      ],
-    ),
-  ];
-
-  @override
-  Future<List<LiveBand>> listLiveChannels() async => bands;
-}
-
 class FakeSettings implements SettingsService {
   @override
   Future<String> getBoxName() async => 'テストnasne';
@@ -611,7 +513,6 @@ class Fixture {
     this.schedulesByHost,
     this.deviceInfoByHost,
     this.titles,
-    this.playback,
     this.thumbnails,
     this.titlesDeleteRefusesAsProtected = false,
     this.titlesProtectionListLags = false,
@@ -644,7 +545,6 @@ class Fixture {
   /// inspect persisted settings (e.g. the saved playback quality).
   final InMemoryKeyValueStore keyValues = InMemoryKeyValueStore();
   final List<RecordedTitle>? titles;
-  final PlaybackEngine? playback;
   final Map<String, List<int>>? thumbnails;
   final bool titlesDeleteRefusesAsProtected;
   final bool titlesProtectionListLags;
@@ -660,8 +560,6 @@ class Fixture {
       schedules: schedulesByHost?[reg.host] ?? schedules,
       titles: titlesService,
       metadata: FakeMetadata(),
-      live: FakeLiveCatalog(),
-      playback: playback ?? const UnsupportedPlaybackEngine(),
     );
     return ProviderScope(
       overrides: [
@@ -853,9 +751,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('予約する nasne'), findsOneWidget);
-    await tester.tap(
-      find.byKey(const ValueKey('schedule-target-192.0.2.10')),
-    );
+    await tester.tap(find.byKey(const ValueKey('schedule-target-192.0.2.10')));
     await tester.pumpAndSettle();
     await tester.tap(find.text('nasne2号機').last);
     await tester.pumpAndSettle();
@@ -900,9 +796,7 @@ void main() {
     // The guide form offers the target selector too (plan 194).
     expect(find.text('番組を予約'), findsOneWidget);
     expect(find.text('予約する nasne'), findsOneWidget);
-    await tester.tap(
-      find.byKey(const ValueKey('schedule-target-192.0.2.10')),
-    );
+    await tester.tap(find.byKey(const ValueKey('schedule-target-192.0.2.10')));
     await tester.pumpAndSettle();
     await tester.tap(find.text('nasne2号機').last);
     await tester.pumpAndSettle();
@@ -918,9 +812,7 @@ void main() {
     expect(firstSchedules.lastCreated, isNull);
   });
 
-  testWidgets('remembered destination starts the create form', (
-    tester,
-  ) async {
+  testWidgets('remembered destination starts the create form', (tester) async {
     usePhoneSize(tester);
     final fixture = Fixture(deviceInfo: externalHddDeviceInfo());
     await fixture.keyValues.write(
@@ -941,15 +833,10 @@ void main() {
     await tester.tap(find.text('予約を作成'));
     await pumpFrames(tester);
     expect(fixture.schedules.lastCreated, isNotNull);
-    expect(
-      fixture.schedules.lastCreated!.recordDestinationId,
-      'USBHDD',
-    );
+    expect(fixture.schedules.lastCreated!.recordDestinationId, 'USBHDD');
   });
 
-  testWidgets('changing the destination rewrites the memory', (
-    tester,
-  ) async {
+  testWidgets('changing the destination rewrites the memory', (tester) async {
     usePhoneSize(tester);
     final fixture = Fixture(deviceInfo: externalHddDeviceInfo());
     await fixture.keyValues.write(
@@ -1060,9 +947,7 @@ void main() {
     expect(find.text('毎週予約'), findsNothing);
   });
 
-  testWidgets('EPG recurrence create works for a CS channel', (
-    tester,
-  ) async {
+  testWidgets('EPG recurrence create works for a CS channel', (tester) async {
     usePhoneSize(tester);
     final fixture = Fixture();
     final event = EpgEvent(
@@ -1073,11 +958,7 @@ void main() {
     );
     await tester.pumpWidget(
       fixture.formApp(
-        ScheduleFormPage.fromEpg(
-          testReg,
-          channel: csTestChannel,
-          event: event,
-        ),
+        ScheduleFormPage.fromEpg(testReg, channel: csTestChannel, event: event),
       ),
     );
     await tester.pumpAndSettle();
@@ -1147,9 +1028,7 @@ void main() {
     expect(find.text('予約はありません'), findsOneWidget);
   });
 
-  testWidgets('recurrence selector renders on the TV variant', (
-    tester,
-  ) async {
+  testWidgets('recurrence selector renders on the TV variant', (tester) async {
     usePhoneSize(tester);
     final fixture = Fixture();
     final event = EpgEvent(
@@ -1172,50 +1051,47 @@ void main() {
     expect(find.text('一回録画'), findsOneWidget);
   });
 
-  testWidgets(
-    'a native recurring reservation is labelled and cannot be '
-    'time-changed',
-    (tester) async {
-      usePhoneSize(tester);
-      final fixture = Fixture(
-        schedules: FakeSchedules([
-          sampleSchedule(
-            id: '101',
-            // Thursday, matching the w4 rule (plan 200).
-            start: DateTime.parse('2026-12-10T15:00:00+09:00'),
-            title: '夕方ニュース',
-            conditionId: 'w4',
-          ),
-        ]),
-      );
-      await tester.pumpWidget(fixture.app());
-      await tester.pumpAndSettle();
-
-      await tester.tap(find.text('予約'));
-      await tester.pumpAndSettle();
-      // The row carries the rule's label, not a chain position.
-      expect(find.textContaining('毎週'), findsOneWidget);
-      expect(find.textContaining('毎週 1/'), findsNothing);
-
-      await tester.tap(find.textContaining('夕方ニュース').first);
-      await tester.pumpAndSettle();
-      expect(find.text('繰り返し'), findsOneWidget);
-      expect(find.text('毎週'), findsOneWidget);
-      // Deleting the single entry cancels the whole
-      // recurrence, so the button is the plain delete, and
-      // the time change — a delete + create that would drop
-      // the rule — is disabled.
-      expect(find.text('削除'), findsOneWidget);
-      expect(find.text('この回を削除'), findsNothing);
-      final timeChange = tester.widget<OutlinedButton>(
-        find.ancestor(
-          of: find.text('時刻を変更'),
-          matching: find.byType(OutlinedButton),
+  testWidgets('a native recurring reservation is labelled and cannot be '
+      'time-changed', (tester) async {
+    usePhoneSize(tester);
+    final fixture = Fixture(
+      schedules: FakeSchedules([
+        sampleSchedule(
+          id: '101',
+          // Thursday, matching the w4 rule (plan 200).
+          start: DateTime.parse('2026-12-10T15:00:00+09:00'),
+          title: '夕方ニュース',
+          conditionId: 'w4',
         ),
-      );
-      expect(timeChange.onPressed, isNull);
-    },
-  );
+      ]),
+    );
+    await tester.pumpWidget(fixture.app());
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('予約'));
+    await tester.pumpAndSettle();
+    // The row carries the rule's label, not a chain position.
+    expect(find.textContaining('毎週'), findsOneWidget);
+    expect(find.textContaining('毎週 1/'), findsNothing);
+
+    await tester.tap(find.textContaining('夕方ニュース').first);
+    await tester.pumpAndSettle();
+    expect(find.text('繰り返し'), findsOneWidget);
+    expect(find.text('毎週'), findsOneWidget);
+    // Deleting the single entry cancels the whole
+    // recurrence, so the button is the plain delete, and
+    // the time change — a delete + create that would drop
+    // the rule — is disabled.
+    expect(find.text('削除'), findsOneWidget);
+    expect(find.text('この回を削除'), findsNothing);
+    final timeChange = tester.widget<OutlinedButton>(
+      find.ancestor(
+        of: find.text('時刻を変更'),
+        matching: find.byType(OutlinedButton),
+      ),
+    );
+    expect(timeChange.onPressed, isNull);
+  });
 
   testWidgets('conflict warning can be accepted', (tester) async {
     usePhoneSize(tester);
@@ -1336,9 +1212,7 @@ void main() {
     expect(fixture.schedules.items.single.durationSeconds, 2700);
   });
 
-  testWidgets('titles list shows copy counts; playback shows the notice', (
-    tester,
-  ) async {
+  testWidgets('titles list shows copy counts without playback', (tester) async {
     usePhoneSize(tester);
     await tester.pumpWidget(Fixture().app());
     await tester.pumpAndSettle();
@@ -1354,11 +1228,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('番組Aの概要'), findsOneWidget);
 
-    await tester.tap(find.text('再生'));
-    await tester.pumpAndSettle();
-    expect(find.text('再生は未実装です'), findsOneWidget);
-    await tester.tap(find.text('閉じる'));
-    await tester.pumpAndSettle();
+    expect(find.text('再生'), findsNothing);
   });
 
   testWidgets('title rows show thumbnails when provided (plan 86.6)', (
@@ -1501,10 +1371,7 @@ void main() {
       TitleListProgress(FakeTitles.defaultItems, complete: true),
     );
     await tester.pump();
-    expect(
-      find.widgetWithText(ListTile, '録画タイトルB'),
-      findsOneWidget,
-    );
+    expect(find.widgetWithText(ListTile, '録画タイトルB'), findsOneWidget);
     expect(find.text('条件に合うのは 1 件'), findsOneWidget);
     expect(find.textContaining('読み込み中'), findsNothing);
   });
@@ -1606,226 +1473,208 @@ void main() {
     expect(find.text('保護を解除しました'), findsOneWidget);
   });
 
-  testWidgets(
-    'the protection switch settles at once even while the '
-    'unit list still carries the old flag (plan 98 follow-up, '
-    'plan 103)',
-    (tester) async {
-      usePhoneSize(tester);
-      // The unit accepted the update, but its title list keeps
-      // answering with the pre-update flag for a while. The
-      // toggle no longer refetches at all (plan 103): the flag
-      // is rewritten in the loaded list, so nothing the unit
-      // answers afterwards can unsettle the switch.
-      final fixture = Fixture(titlesProtectionListLags: true);
-      await tester.pumpWidget(fixture.app());
-      await tester.pumpAndSettle();
+  testWidgets('the protection switch settles at once even while the '
+      'unit list still carries the old flag (plan 98 follow-up, '
+      'plan 103)', (tester) async {
+    usePhoneSize(tester);
+    // The unit accepted the update, but its title list keeps
+    // answering with the pre-update flag for a while. The
+    // toggle no longer refetches at all (plan 103): the flag
+    // is rewritten in the loaded list, so nothing the unit
+    // answers afterwards can unsettle the switch.
+    final fixture = Fixture(titlesProtectionListLags: true);
+    await tester.pumpWidget(fixture.app());
+    await tester.pumpAndSettle();
 
-      await tester.tap(find.text('録画済み'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('録画タイトルB'));
-      await tester.pumpAndSettle();
+    await tester.tap(find.text('録画済み'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('録画タイトルB'));
+    await tester.pumpAndSettle();
 
-      expect(find.text('なし'), findsOneWidget);
-      final loadsBefore = fixture.titlesService.listLoadCount;
-      await tester.tap(find.byType(Switch));
-      await tester.pumpAndSettle();
+    expect(find.text('なし'), findsOneWidget);
+    final loadsBefore = fixture.titlesService.listLoadCount;
+    await tester.tap(find.byType(Switch));
+    await tester.pumpAndSettle();
 
-      expect(fixture.titlesService.protectionChanges, [('202', true)]);
-      expect(fixture.titlesService.listLoadCount, loadsBefore);
-      // The switch and its label reflect the successful update
-      // immediately, without waiting for the list to catch up.
-      expect(tester.widget<Switch>(find.byType(Switch)).value, isTrue);
-      expect(find.text('保護あり'), findsOneWidget);
-      expect(find.text('保護しました'), findsOneWidget);
-    },
-  );
+    expect(fixture.titlesService.protectionChanges, [('202', true)]);
+    expect(fixture.titlesService.listLoadCount, loadsBefore);
+    // The switch and its label reflect the successful update
+    // immediately, without waiting for the list to catch up.
+    expect(tester.widget<Switch>(find.byType(Switch)).value, isTrue);
+    expect(find.text('保護あり'), findsOneWidget);
+    expect(find.text('保護しました'), findsOneWidget);
+  });
 
-  testWidgets(
-    'toggling protection updates the list row lock at once, '
-    'without reloading the list (plan 103)',
-    (tester) async {
-      usePhoneSize(tester);
-      final fixture = Fixture();
-      await tester.pumpWidget(fixture.app());
-      await tester.pumpAndSettle();
+  testWidgets('toggling protection updates the list row lock at once, '
+      'without reloading the list (plan 103)', (tester) async {
+    usePhoneSize(tester);
+    final fixture = Fixture();
+    await tester.pumpWidget(fixture.app());
+    await tester.pumpAndSettle();
 
-      await tester.tap(find.text('録画済み'));
-      await tester.pumpAndSettle();
-      // Only title A is protected: one lock in the list.
-      expect(find.byIcon(Icons.lock), findsOneWidget);
-      final loadsBefore = fixture.titlesService.listLoadCount;
+    await tester.tap(find.text('録画済み'));
+    await tester.pumpAndSettle();
+    // Only title A is protected: one lock in the list.
+    expect(find.byIcon(Icons.lock), findsOneWidget);
+    final loadsBefore = fixture.titlesService.listLoadCount;
 
-      await tester.tap(find.text('録画タイトルB'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.byType(Switch));
-      await tester.pumpAndSettle();
-      expect(fixture.titlesService.protectionChanges, [('202', true)]);
+    await tester.tap(find.text('録画タイトルB'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byType(Switch));
+    await tester.pumpAndSettle();
+    expect(fixture.titlesService.protectionChanges, [('202', true)]);
 
-      // Back on the list, B's row carries the lock too — and
-      // the list was never reloaded to learn it.
-      await tester.pageBack();
-      await tester.pumpAndSettle();
-      expect(find.byIcon(Icons.lock), findsNWidgets(2));
-      expect(fixture.titlesService.listLoadCount, loadsBefore);
+    // Back on the list, B's row carries the lock too — and
+    // the list was never reloaded to learn it.
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    expect(find.byIcon(Icons.lock), findsNWidgets(2));
+    expect(fixture.titlesService.listLoadCount, loadsBefore);
 
-      // Unprotecting removes the row's lock the same way.
-      await tester.tap(find.text('録画タイトルB'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.byType(Switch));
-      await tester.pumpAndSettle();
-      expect(fixture.titlesService.protectionChanges, [
-        ('202', true),
-        ('202', false),
-      ]);
-      await tester.pageBack();
-      await tester.pumpAndSettle();
-      expect(find.byIcon(Icons.lock), findsOneWidget);
-      expect(fixture.titlesService.listLoadCount, loadsBefore);
-    },
-  );
+    // Unprotecting removes the row's lock the same way.
+    await tester.tap(find.text('録画タイトルB'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byType(Switch));
+    await tester.pumpAndSettle();
+    expect(fixture.titlesService.protectionChanges, [
+      ('202', true),
+      ('202', false),
+    ]);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    expect(find.byIcon(Icons.lock), findsOneWidget);
+    expect(fixture.titlesService.listLoadCount, loadsBefore);
+  });
 
-  testWidgets(
-    'a failed protection update leaves the switch unchanged '
-    '(plan 98 follow-up)',
-    (tester) async {
-      usePhoneSize(tester);
-      final fixture = Fixture(titlesProtectionUpdateFails: true);
-      await tester.pumpWidget(fixture.app());
-      await tester.pumpAndSettle();
+  testWidgets('a failed protection update leaves the switch unchanged '
+      '(plan 98 follow-up)', (tester) async {
+    usePhoneSize(tester);
+    final fixture = Fixture(titlesProtectionUpdateFails: true);
+    await tester.pumpWidget(fixture.app());
+    await tester.pumpAndSettle();
 
-      await tester.tap(find.text('録画済み'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('録画タイトルB'));
-      await tester.pumpAndSettle();
+    await tester.tap(find.text('録画済み'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('録画タイトルB'));
+    await tester.pumpAndSettle();
 
-      expect(find.text('なし'), findsOneWidget);
-      final loadsBefore = fixture.titlesService.listLoadCount;
-      await tester.tap(find.byType(Switch));
-      await tester.pumpAndSettle();
+    expect(find.text('なし'), findsOneWidget);
+    final loadsBefore = fixture.titlesService.listLoadCount;
+    await tester.tap(find.byType(Switch));
+    await tester.pumpAndSettle();
 
-      expect(fixture.titlesService.protectionChanges, isEmpty);
-      expect(fixture.titlesService.listLoadCount, loadsBefore);
-      expect(tester.widget<Switch>(find.byType(Switch)).value, isFalse);
-      expect(find.text('なし'), findsOneWidget);
-      expect(find.text('操作に失敗しました。'), findsOneWidget);
-    },
-  );
+    expect(fixture.titlesService.protectionChanges, isEmpty);
+    expect(fixture.titlesService.listLoadCount, loadsBefore);
+    expect(tester.widget<Switch>(find.byType(Switch)).value, isFalse);
+    expect(find.text('なし'), findsOneWidget);
+    expect(find.text('操作に失敗しました。'), findsOneWidget);
+  });
 
-  testWidgets(
-    'a resume report rewrites the detail position at once, '
-    'without reloading the list (plan 104 follow-up)',
-    (tester) async {
-      usePhoneSize(tester);
-      final fixture = Fixture(titles: resumeTitles());
-      await tester.pumpWidget(fixture.app());
-      await tester.pumpAndSettle();
+  testWidgets('a resume report rewrites the detail position at once, '
+      'without reloading the list (plan 104 follow-up)', (tester) async {
+    usePhoneSize(tester);
+    final fixture = Fixture(titles: resumeTitles());
+    await tester.pumpWidget(fixture.app());
+    await tester.pumpAndSettle();
 
-      await tester.tap(find.text('録画済み'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('録画タイトルA'));
-      await tester.pumpAndSettle();
-      expect(find.text('再開位置'), findsOneWidget);
-      expect(find.text('6分'), findsOneWidget);
-      final loadsBefore = fixture.titlesService.listLoadCount;
+    await tester.tap(find.text('録画済み'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('録画タイトルA'));
+    await tester.pumpAndSettle();
+    expect(find.text('再開位置'), findsOneWidget);
+    expect(find.text('6分'), findsOneWidget);
+    final loadsBefore = fixture.titlesService.listLoadCount;
 
-      // What a closing player does (plan 102): the report
-      // reaches the unit and the loaded list follows it, so
-      // the detail the viewer returns to shows the position
-      // that was just recorded.
-      final ref =
-          tester.element(find.byType(TitlesScreen, skipOffstage: false))
-              as WidgetRef;
-      await reportResumePosition(
+    // What a closing player does (plan 102): the report
+    // reaches the unit and the loaded list follows it, so
+    // the detail the viewer returns to shows the position
+    // that was just recorded.
+    final ref = tester.element(
+      find.byType(TitlesScreen, skipOffstage: false),
+    ) as WidgetRef;
+    await reportResumePosition(
+      ref: ref,
+      reg: testReg,
+      titleId: '201',
+      position: const Duration(minutes: 5),
+    );
+    await tester.pump();
+
+    expect(fixture.titlesService.resumePositions, [
+      ('201', const Duration(minutes: 5)),
+    ]);
+    expect(find.text('5分'), findsOneWidget);
+    expect(find.text('6分'), findsNothing);
+    expect(fixture.titlesService.listLoadCount, loadsBefore);
+  });
+
+  testWidgets('a completed viewing clears the detail resume position '
+      '(plan 104 follow-up)', (tester) async {
+    usePhoneSize(tester);
+    final fixture = Fixture(titles: resumeTitles());
+    await tester.pumpWidget(fixture.app());
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('録画済み'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('録画タイトルA'));
+    await tester.pumpAndSettle();
+    expect(find.text('再開位置'), findsOneWidget);
+    final loadsBefore = fixture.titlesService.listLoadCount;
+
+    // A viewing that ran to the end reports zero, and the
+    // detail stops offering a position.
+    final ref = tester.element(
+      find.byType(TitlesScreen, skipOffstage: false),
+    ) as WidgetRef;
+    await reportResumePosition(
+      ref: ref,
+      reg: testReg,
+      titleId: '201',
+      position: Duration.zero,
+    );
+    await tester.pump();
+
+    expect(fixture.titlesService.resumePositions, [('201', Duration.zero)]);
+    expect(find.text('再開位置'), findsNothing);
+    expect(fixture.titlesService.listLoadCount, loadsBefore);
+  });
+
+  testWidgets('a failed resume report leaves the displayed position '
+      'alone (plan 104 follow-up)', (tester) async {
+    usePhoneSize(tester);
+    final fixture = Fixture(
+      titles: resumeTitles(),
+      titlesResumeReportFails: true,
+    );
+    await tester.pumpWidget(fixture.app());
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('録画済み'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('録画タイトルA'));
+    await tester.pumpAndSettle();
+    expect(find.text('6分'), findsOneWidget);
+    final loadsBefore = fixture.titlesService.listLoadCount;
+
+    final ref = tester.element(
+      find.byType(TitlesScreen, skipOffstage: false),
+    ) as WidgetRef;
+    await expectLater(
+      reportResumePosition(
         ref: ref,
         reg: testReg,
         titleId: '201',
         position: const Duration(minutes: 5),
-      );
-      await tester.pump();
+      ),
+      throwsA(isA<NasneError>()),
+    );
+    await tester.pump();
 
-      expect(fixture.titlesService.resumePositions, [
-        ('201', const Duration(minutes: 5)),
-      ]);
-      expect(find.text('5分'), findsOneWidget);
-      expect(find.text('6分'), findsNothing);
-      expect(fixture.titlesService.listLoadCount, loadsBefore);
-    },
-  );
-
-  testWidgets(
-    'a completed viewing clears the detail resume position '
-    '(plan 104 follow-up)',
-    (tester) async {
-      usePhoneSize(tester);
-      final fixture = Fixture(titles: resumeTitles());
-      await tester.pumpWidget(fixture.app());
-      await tester.pumpAndSettle();
-
-      await tester.tap(find.text('録画済み'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('録画タイトルA'));
-      await tester.pumpAndSettle();
-      expect(find.text('再開位置'), findsOneWidget);
-      final loadsBefore = fixture.titlesService.listLoadCount;
-
-      // A viewing that ran to the end reports zero, and the
-      // detail stops offering a position.
-      final ref =
-          tester.element(find.byType(TitlesScreen, skipOffstage: false))
-              as WidgetRef;
-      await reportResumePosition(
-        ref: ref,
-        reg: testReg,
-        titleId: '201',
-        position: Duration.zero,
-      );
-      await tester.pump();
-
-      expect(fixture.titlesService.resumePositions, [('201', Duration.zero)]);
-      expect(find.text('再開位置'), findsNothing);
-      expect(fixture.titlesService.listLoadCount, loadsBefore);
-    },
-  );
-
-  testWidgets(
-    'a failed resume report leaves the displayed position '
-    'alone (plan 104 follow-up)',
-    (tester) async {
-      usePhoneSize(tester);
-      final fixture = Fixture(
-        titles: resumeTitles(),
-        titlesResumeReportFails: true,
-      );
-      await tester.pumpWidget(fixture.app());
-      await tester.pumpAndSettle();
-
-      await tester.tap(find.text('録画済み'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('録画タイトルA'));
-      await tester.pumpAndSettle();
-      expect(find.text('6分'), findsOneWidget);
-      final loadsBefore = fixture.titlesService.listLoadCount;
-
-      final ref =
-          tester.element(find.byType(TitlesScreen, skipOffstage: false))
-              as WidgetRef;
-      await expectLater(
-        reportResumePosition(
-          ref: ref,
-          reg: testReg,
-          titleId: '201',
-          position: const Duration(minutes: 5),
-        ),
-        throwsA(isA<NasneError>()),
-      );
-      await tester.pump();
-
-      expect(fixture.titlesService.resumePositions, isEmpty);
-      expect(find.text('6分'), findsOneWidget);
-      expect(fixture.titlesService.listLoadCount, loadsBefore);
-    },
-  );
+    expect(fixture.titlesService.resumePositions, isEmpty);
+    expect(find.text('6分'), findsOneWidget);
+    expect(fixture.titlesService.listLoadCount, loadsBefore);
+  });
 
   testWidgets('a delete the unit refuses with 877 is explained as protection '
       '(plan 98)', (tester) async {
@@ -1849,235 +1698,6 @@ void main() {
     expect(find.text('削除できません'), findsOneWidget);
     expect(find.text('このタイトルは保護されているため削除できません。'), findsOneWidget);
     expect(fixture.titlesService.deletedIds, isEmpty);
-  });
-
-  testWidgets('title detail with a mobile res offers the quality choice; '
-      'the original is the default (plan 33)', (tester) async {
-    usePhoneSize(tester);
-    final engine = RecordingPlaybackEngine();
-    final fixture = Fixture(
-      titles: [
-        RecordedTitle(
-          id: '301',
-          title: 'モバイル付きタイトル',
-          scheduledStart: DateTime.parse('2026-11-15T13:00:00+09:00'),
-          scheduledDurationSeconds: 1800,
-          channelName: 'テスト放送',
-          copyCountRemaining: 10,
-          res: const [
-            TitleRes(
-              url: 'http://192.0.2.10:58890/web/video/pvr?id=301&quality=dr',
-              protocolInfo: 'http-get:*:application/x-dtcp1:*',
-              cleartextSize: 200000000,
-              quality: 'dr',
-            ),
-            TitleRes(
-              url:
-                  'http://192.0.2.10:58890/web/video/pvr?id=301&quality=mobile',
-              protocolInfo: 'http-get:*:application/x-dtcp1:*',
-              cleartextSize: 20000000,
-              quality: 'mobile',
-            ),
-          ],
-        ),
-      ],
-      playback: engine,
-    );
-    await tester.pumpWidget(fixture.app());
-    await tester.pumpAndSettle();
-
-    await tester.tap(find.text('録画済み'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('モバイル付きタイトル'));
-    await tester.pumpAndSettle();
-
-    expect(find.text('再生画質'), findsOneWidget);
-    expect(find.text('DR'), findsOneWidget);
-    expect(find.text('モバイル'), findsOneWidget);
-
-    // No selection change: the engine receives the original res.
-    await tester.tap(find.text('再生'));
-    await tester.pumpAndSettle();
-    expect(engine.lastRes?.quality, 'dr');
-    expect(find.text('資格情報が必要です'), findsOneWidget);
-    await tester.tap(find.text('閉じる'));
-    await tester.pumpAndSettle();
-
-    // Selecting mobile switches the res the engine receives.
-    await tester.tap(find.text('モバイル'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('再生'));
-    await tester.pumpAndSettle();
-    expect(engine.lastRes?.quality, 'mobile');
-    await tester.tap(find.text('閉じる'));
-    await tester.pumpAndSettle();
-  });
-
-  RecordedTitle mobileTitle() => RecordedTitle(
-    id: '301',
-    title: 'モバイル付きタイトル',
-    scheduledStart: DateTime.parse('2026-11-15T13:00:00+09:00'),
-    scheduledDurationSeconds: 1800,
-    channelName: 'テスト放送',
-    copyCountRemaining: 10,
-    res: const [
-      TitleRes(
-        url: 'http://192.0.2.10:58890/web/video/pvr?id=301&quality=dr',
-        protocolInfo: 'http-get:*:application/x-dtcp1:*',
-        cleartextSize: 200000000,
-        quality: 'dr',
-      ),
-      TitleRes(
-        url: 'http://192.0.2.10:58890/web/video/pvr?id=301&quality=mobile',
-        protocolInfo: 'http-get:*:application/x-dtcp1:*',
-        cleartextSize: 20000000,
-        quality: 'mobile',
-      ),
-    ],
-  );
-
-  Finder qualityButton() => find.descendant(
-    of: find.byType(TitleDetailView),
-    matching: find.byType(SegmentedButton<PlaybackQuality>),
-  );
-
-  testWidgets(
-    'title detail quality choice starts from the saved quality and '
-    'writes changes back (playback quality memory)',
-    (tester) async {
-      usePhoneSize(tester);
-      final engine = RecordingPlaybackEngine();
-      final fixture = Fixture(titles: [mobileTitle()], playback: engine);
-      await fixture.keyValues.write('playback_use_mobile', 'true');
-      await tester.pumpWidget(fixture.app());
-      await tester.pumpAndSettle();
-
-      await tester.tap(find.text('録画済み'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('モバイル付きタイトル'));
-      await tester.pumpAndSettle();
-
-      // The saved mobile choice is the starting selection, and
-      // playback uses it without the choice being touched.
-      expect(
-        tester
-            .widget<SegmentedButton<PlaybackQuality>>(qualityButton())
-            .selected,
-        {PlaybackQuality.mobile},
-      );
-      await tester.tap(find.text('再生'));
-      await tester.pumpAndSettle();
-      expect(engine.lastRes?.quality, 'mobile');
-      await tester.tap(find.text('閉じる'));
-      await tester.pumpAndSettle();
-
-      // Changing the choice writes back to the saved value.
-      await tester.tap(find.text('DR'));
-      await tester.pumpAndSettle();
-      expect(await fixture.keyValues.read('playback_use_mobile'), 'false');
-      await tester.tap(find.text('再生'));
-      await tester.pumpAndSettle();
-      expect(engine.lastRes?.quality, 'dr');
-      await tester.tap(find.text('閉じる'));
-      await tester.pumpAndSettle();
-    },
-  );
-
-  testWidgets(
-    'a quality choice made on the title detail persists to the '
-    'next visit (playback quality memory)',
-    (tester) async {
-      usePhoneSize(tester);
-      final engine = RecordingPlaybackEngine();
-      final fixture = Fixture(titles: [mobileTitle()], playback: engine);
-      await tester.pumpWidget(fixture.app());
-      await tester.pumpAndSettle();
-
-      await tester.tap(find.text('録画済み'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('モバイル付きタイトル'));
-      await tester.pumpAndSettle();
-
-      // Nothing saved: the original quality is the start.
-      expect(
-        tester
-            .widget<SegmentedButton<PlaybackQuality>>(qualityButton())
-            .selected,
-        {PlaybackQuality.dr},
-      );
-
-      await tester.tap(find.text('モバイル'));
-      await tester.pumpAndSettle();
-      expect(await fixture.keyValues.read('playback_use_mobile'), 'true');
-
-      await tester.pageBack();
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('モバイル付きタイトル'));
-      await tester.pumpAndSettle();
-      expect(
-        tester
-            .widget<SegmentedButton<PlaybackQuality>>(qualityButton())
-            .selected,
-        {PlaybackQuality.mobile},
-      );
-    },
-  );
-
-  testWidgets('title detail without a mobile res shows no quality choice '
-      '(plan 33)', (tester) async {
-    usePhoneSize(tester);
-    final engine = RecordingPlaybackEngine();
-    final fixture = Fixture(playback: engine);
-    await tester.pumpWidget(fixture.app());
-    await tester.pumpAndSettle();
-
-    await tester.tap(find.text('録画済み'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('録画タイトルA'));
-    await tester.pumpAndSettle();
-
-    expect(find.text('再生画質'), findsNothing);
-    expect(find.text('モバイル'), findsNothing);
-
-    await tester.tap(find.text('再生'));
-    await tester.pumpAndSettle();
-    expect(engine.lastRes?.quality, 'dr');
-    await tester.tap(find.text('閉じる'));
-    await tester.pumpAndSettle();
-  });
-
-  testWidgets('a second tap while a start is in flight does not '
-      'start playback twice (plan 35)', (tester) async {
-    usePhoneSize(tester);
-    final engine = RecordingPlaybackEngine()..startGate = Completer<void>();
-    final fixture = Fixture(playback: engine);
-    await tester.pumpWidget(fixture.app());
-    await tester.pumpAndSettle();
-
-    await tester.tap(find.text('録画済み'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('録画タイトルA'));
-    await tester.pumpAndSettle();
-
-    await tester.tap(find.text('再生'));
-    await tester.pump();
-    expect(engine.startCalls, 1);
-
-    // While the start is in flight the button is disabled, and
-    // even a tap that lands starts nothing new.
-    final button = tester.widget<FilledButton>(
-      find.widgetWithText(FilledButton, '再生'),
-    );
-    expect(button.onPressed, isNull);
-    await tester.tap(find.text('再生'), warnIfMissed: false);
-    await tester.pump();
-    expect(engine.startCalls, 1);
-
-    engine.startGate!.complete();
-    await tester.pumpAndSettle();
-    expect(engine.startCalls, 1);
-    await tester.tap(find.text('閉じる'));
-    await tester.pumpAndSettle();
   });
 
   testWidgets('settings discovery registers a found device', (tester) async {
@@ -2121,85 +1741,5 @@ void main() {
     expect(find.textContaining('既存の予約番組'), findsWidgets);
     expect(find.text('編集'), findsOneWidget);
     expect(find.text('時刻を変更'), findsOneWidget);
-  });
-
-  testWidgets('live tab lists bands and channels with the current '
-      'programme (plan 39)', (tester) async {
-    usePhoneSize(tester);
-    await tester.pumpWidget(Fixture().app());
-    await tester.pumpAndSettle();
-
-    await tester.tap(find.text('TV視聴'));
-    await tester.pumpAndSettle();
-
-    // One band only: no band heading and no tab bar (plan 95).
-    expect(find.text('地上デジタル'), findsNothing);
-    expect(find.text('テスト放送１'), findsOneWidget);
-    expect(find.text('テスト放送２'), findsOneWidget);
-    // The on-air programme and its time range ride in the subtitle.
-    expect(find.textContaining('ライブ番組A'), findsOneWidget);
-    expect(find.textContaining('14:05–14:50'), findsOneWidget);
-  });
-
-  testWidgets('live detail offers the quality choice and viewing '
-      'passes the chosen res to the engine (plan 39)', (tester) async {
-    usePhoneSize(tester);
-    final engine = RecordingPlaybackEngine();
-    final fixture = Fixture(playback: engine);
-    await tester.pumpWidget(fixture.app());
-    await tester.pumpAndSettle();
-
-    await tester.tap(find.text('TV視聴'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('テスト放送１'));
-    await tester.pumpAndSettle();
-
-    expect(find.text('ライブ番組A'), findsWidgets);
-    expect(find.text('再生画質'), findsOneWidget);
-    expect(find.text('DR'), findsOneWidget);
-    expect(find.text('モバイル'), findsOneWidget);
-
-    // No selection change: the engine receives the original res.
-    await tester.tap(find.text('視聴'));
-    await tester.pumpAndSettle();
-    expect(engine.liveStartCalls, 1);
-    expect(engine.lastLiveChannel?.serviceId, 0xde00);
-    expect(engine.lastLiveRes?.quality, 'dr');
-    expect(find.text('資格情報が必要です'), findsOneWidget);
-    await tester.tap(find.text('閉じる'));
-    await tester.pumpAndSettle();
-
-    // Selecting mobile switches the res the engine receives.
-    await tester.tap(find.text('モバイル'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('視聴'));
-    await tester.pumpAndSettle();
-    expect(engine.liveStartCalls, 2);
-    expect(engine.lastLiveRes?.quality, 'mobile');
-    await tester.tap(find.text('閉じる'));
-    await tester.pumpAndSettle();
-  });
-
-  testWidgets('live detail without a mobile res shows no quality '
-      'choice (plan 39)', (tester) async {
-    usePhoneSize(tester);
-    final engine = RecordingPlaybackEngine();
-    final fixture = Fixture(playback: engine);
-    await tester.pumpWidget(fixture.app());
-    await tester.pumpAndSettle();
-
-    await tester.tap(find.text('TV視聴'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('テスト放送２'));
-    await tester.pumpAndSettle();
-
-    expect(find.text('再生画質'), findsNothing);
-    expect(find.text('モバイル'), findsNothing);
-
-    await tester.tap(find.text('視聴'));
-    await tester.pumpAndSettle();
-    expect(engine.lastLiveRes?.quality, 'dr');
-    await tester.tap(find.text('閉じる'));
-    await tester.pumpAndSettle();
   });
 }

@@ -14,8 +14,9 @@ import 'package:tmhb/core/core.dart';
 
 class _FakeDiscovery implements DiscoveryService {
   @override
-  Future<List<NasneDevice>> discover({Duration? timeout}) async =>
-      [NasneDevice.direct('192.0.2.99')];
+  Future<List<NasneDevice>> discover({Duration? timeout}) async => [
+    NasneDevice.direct('192.0.2.99'),
+  ];
 
   @override
   Future<NasneDevice> describe(Uri location) async =>
@@ -38,12 +39,15 @@ class _FakeRegistration implements RegistrationService {
 
 void main() {
   test('interface providers swap to mocks via overrides', () async {
-    final container = ProviderContainer(overrides: [
-      discoveryServiceProvider.overrideWithValue(_FakeDiscovery()),
-      registrationServiceProvider.overrideWithValue(_FakeRegistration()),
-      registrationStoreProvider
-          .overrideWithValue(InMemoryRegistrationStore()),
-    ]);
+    final container = ProviderContainer(
+      overrides: [
+        discoveryServiceProvider.overrideWithValue(_FakeDiscovery()),
+        registrationServiceProvider.overrideWithValue(_FakeRegistration()),
+        registrationStoreProvider.overrideWithValue(
+          InMemoryRegistrationStore(),
+        ),
+      ],
+    );
     addTearDown(container.dispose);
 
     final discovery = container.read(discoveryServiceProvider);
@@ -62,8 +66,7 @@ void main() {
     expect((await store.loadAll()).single.host, '192.0.2.99');
   });
 
-  test('default graph assembles per-device services from a registration',
-      () {
+  test('default graph assembles per-device services from a registration', () {
     final container = ProviderContainer();
     addTearDown(container.dispose);
     const reg = RegisteredNasne(
@@ -77,12 +80,9 @@ void main() {
     expect(services.schedules, isA<SoapScheduleService>());
     expect(services.titles, isA<SoapTitleCatalogService>());
     expect(services.metadata, isA<CompositeMetadataService>());
-    expect(services.playback, isA<DtcpPlaybackEngine>());
-    expect(services.playback.isSupported, isTrue);
   });
 
-  test('antenna Start and Stop carry X-DTVToken through deviceInfo',
-      () async {
+  test('antenna Start and Stop carry X-DTVToken through deviceInfo', () async {
     final requests = <http.Request>[];
     final client = MockClient((request) async {
       requests.add(request);
@@ -115,14 +115,11 @@ void main() {
     await services.deviceInfo.stopPhysicalInfo(channel);
 
     expect(sample.antennaLevel, 42);
-    expect(
-      requests.map((request) => request.url.path),
-      [
-        '/status/channelPhysicalInfoGetStart',
-        '/status/channelPhysicalInfoGet',
-        '/status/channelPhysicalInfoGetStop',
-      ],
-    );
+    expect(requests.map((request) => request.url.path), [
+      '/status/channelPhysicalInfoGetStart',
+      '/status/channelPhysicalInfoGet',
+      '/status/channelPhysicalInfoGetStop',
+    ]);
     expect(requests[0].method, 'POST');
     expect(requests[0].headers['X-DTVToken'], isNotEmpty);
     expect(requests[1].method, 'GET');

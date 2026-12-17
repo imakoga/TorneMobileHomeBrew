@@ -57,7 +57,6 @@ Future<void> _pumpTitles(WidgetTester tester) async {
         ),
         channelsProvider.overrideWith((ref, reg) async => <Channel>[]),
         titleThumbnailProvider.overrideWith((ref, key) async => null),
-        credentialSummaryProvider.overrideWith((ref) async => null),
       ],
       child: const MaterialApp(home: TitlesScreen()),
     ),

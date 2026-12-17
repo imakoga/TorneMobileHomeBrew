@@ -14,24 +14,45 @@ import 'package:tmhb/core/core.dart';
 import 'package:tmhb/ui/app_shell.dart';
 import 'package:tmhb/ui/epg_screen.dart';
 import 'package:tmhb/ui/home_screen.dart';
-import 'package:tmhb/ui/live_screen.dart';
 import 'package:tmhb/ui/titles_screen.dart';
 
 void main() {
   group('parseStartTab', () {
     test('reads a valid index', () {
       expect(parseStartTab('0'), AppTabs.home);
-      expect(parseStartTab('3'), AppTabs.titles);
-      expect(parseStartTab('5'), AppTabs.settings);
+      expect(parseStartTab('2'), AppTabs.titles);
+      expect(parseStartTab('4'), AppTabs.settings);
     });
 
     test('falls back to Home for anything else', () {
       expect(parseStartTab(null), AppTabs.home);
       expect(parseStartTab(''), AppTabs.home);
       expect(parseStartTab('abc'), AppTabs.home);
-      expect(parseStartTab('6'), AppTabs.home);
+      expect(parseStartTab('5'), AppTabs.home);
       expect(parseStartTab('-1'), AppTabs.home);
     });
+  });
+
+  test('legacy tab indices preserve their destinations', () {
+    expect(parseLegacyStartTab('1'), AppTabs.home);
+    expect(parseLegacyStartTab('2'), AppTabs.schedules);
+    expect(parseLegacyStartTab('3'), AppTabs.titles);
+    expect(parseLegacyStartTab('4'), AppTabs.epg);
+    expect(parseLegacyStartTab('5'), AppTabs.settings);
+    expect(parseLegacyStartTab('6'), AppTabs.home);
+  });
+
+  test('new start tab takes precedence over the legacy value', () async {
+    final store = InMemoryKeyValueStore();
+    await store.write('start_tab', '3');
+    await store.write('start_tab_without_live', '${AppTabs.epg}');
+    final container = ProviderContainer(
+      overrides: [keyValueStoreProvider.overrideWithValue(store)],
+    );
+    addTearDown(container.dispose);
+    container.read(startTabProvider);
+    await Future<void>.delayed(Duration.zero);
+    expect(container.read(startTabProvider).tab, AppTabs.epg);
   });
 
   Future<void> pumpShell(WidgetTester tester, {String? startTab}) async {
@@ -54,7 +75,7 @@ void main() {
   ) async {
     await pumpShell(tester);
     expect(find.byType(HomeScreen), findsOneWidget);
-    expect(find.byType(LiveScreen), findsNothing);
+    expect(find.text('TV視聴'), findsNothing);
     expect(find.byType(TitlesScreen), findsNothing);
     expect(find.byType(EpgScreen), findsNothing);
     final bar = tester.widget<NavigationBar>(find.byType(NavigationBar));

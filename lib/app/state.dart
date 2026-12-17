@@ -15,15 +15,13 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../core/core.dart';
 import 'providers.dart';
 
-/// Tab indices of the app shell (plan 5.6; live viewing added
-/// in plan 39).
+/// Tab indices of the app shell.
 abstract final class AppTabs {
   static const int home = 0;
-  static const int live = 1;
-  static const int schedules = 2;
-  static const int titles = 3;
-  static const int epg = 4;
-  static const int settings = 5;
+  static const int schedules = 1;
+  static const int titles = 2;
+  static const int epg = 3;
+  static const int settings = 4;
 }
 
 /// The WebAPI broadcasting type of terrestrial digital (measured,
@@ -175,20 +173,30 @@ final tabIndexProvider = NotifierProvider<TabIndexNotifier, int>(
 /// from a tab the viewer already chose. Nothing stored
 /// (or an unreadable value) starts on Home, as before.
 class StartTabNotifier extends Notifier<({int tab, bool restored})> {
-  static const _key = 'start_tab';
+  static const _key = 'start_tab_without_live';
+  static const _legacyKey = 'start_tab';
+  bool _dirty = false;
 
   @override
   ({int tab, bool restored}) build() {
+    _dirty = false;
     final store = ref.watch(keyValueStoreProvider);
     Future.microtask(() async {
       final value = await store.read(_key);
-      if (!ref.mounted) return;
-      state = (tab: parseStartTab(value), restored: true);
+      final legacyValue = value == null ? await store.read(_legacyKey) : null;
+      if (!ref.mounted || _dirty) return;
+      state = (
+        tab: value == null
+            ? parseLegacyStartTab(legacyValue)
+            : parseStartTab(value),
+        restored: true,
+      );
     });
     return (tab: AppTabs.home, restored: false);
   }
 
   Future<void> set(int tab) async {
+    _dirty = true;
     state = (tab: tab, restored: true);
     await ref.read(keyValueStoreProvider).write(_key, '$tab');
   }
@@ -206,15 +214,23 @@ int parseStartTab(String? value) {
   return parsed;
 }
 
+int parseLegacyStartTab(String? value) {
+  final parsed = int.tryParse(value ?? '');
+  if (parsed == null || parsed < 0 || parsed > 5 || parsed == 1) {
+    return AppTabs.home;
+  }
+  return parsed == 0 ? AppTabs.home : parsed - 1;
+}
+
 final startTabProvider =
     NotifierProvider<StartTabNotifier, ({int tab, bool restored})>(
       StartTabNotifier.new,
     );
 
-/// The six tabs' names, in AppTabs order: the settings'
+/// The tabs' names, in AppTabs order: the settings'
 /// start-tab picker and any other tab naming outside the
 /// shell's own destinations.
-const appTabLabels = ['ホーム', 'TV視聴', '予約', '録画済み', '番組表', '設定'];
+const appTabLabels = ['ホーム', '予約', '録画済み', '番組表', '設定'];
 
 // ---------------------------------------------------------------------------
 // Per-device data providers. The device is the truth; these are
@@ -664,15 +680,6 @@ final titleThumbnailProvider =
           .fetchThumbnail(key.titleId),
     );
 
-/// Live bands and channels with the programme currently on air
-/// (plan 39). The programme information is a snapshot of the
-/// fetch moment; the screen's refresh action re-fetches it.
-final liveChannelsProvider =
-    FutureProvider.family<List<LiveBand>, RegisteredNasne>(
-      (ref, reg) =>
-          ref.watch(deviceServicesProvider(reg)).live.listLiveChannels(),
-    );
-
 /// Recorded-title counts (current / maximum).
 class TitleCounts {
   const TitleCounts(this.count, this.max);
@@ -703,7 +710,6 @@ void invalidateDeviceData(WidgetRef ref, RegisteredNasne reg) {
   ref.invalidate(schedulesProvider(reg));
   ref.invalidate(titlesProvider(reg));
   ref.invalidate(titleCountsProvider(reg));
-  ref.invalidate(liveChannelsProvider(reg));
 }
 
 /// Drops the shared HTTP client and refreshes every registered

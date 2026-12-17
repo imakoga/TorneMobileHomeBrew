@@ -37,7 +37,6 @@ import 'epg_screen.dart';
 import 'epg_title_badges.dart';
 import 'epg_search.dart';
 import 'format.dart';
-import 'live_screen.dart';
 import 'tv_focus.dart';
 import 'widgets.dart';
 
@@ -340,12 +339,6 @@ class _EpgSearchScreenState extends ConsumerState<EpgSearchScreen> {
                         ),
                         onDeleteReserved: (schedule) =>
                             deleteScheduleAndInvalidate(ref, reg, schedule),
-                        onWatch: () => openLiveChannelForEpg(
-                          context,
-                          ref,
-                          reg: reg,
-                          channel: hit.channel,
-                        ),
                       ),
                     );
                   },

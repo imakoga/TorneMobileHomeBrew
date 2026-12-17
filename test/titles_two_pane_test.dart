@@ -90,7 +90,6 @@ Future<void> _pumpTitles(
         ),
         channelsProvider.overrideWith((ref, reg) async => <Channel>[]),
         titleThumbnailProvider.overrideWith((ref, key) async => null),
-        credentialSummaryProvider.overrideWith((ref) async => null),
       ],
       child: MaterialApp(
         home: withRail
@@ -151,7 +150,6 @@ void main() {
           ),
           titleThumbnailProvider.overrideWith((ref, key) async => null),
           channelsProvider.overrideWith((ref, reg) async => <Channel>[]),
-          credentialSummaryProvider.overrideWith((ref) async => null),
         ],
         child: const MaterialApp(home: TitlesScreen()),
       ),
@@ -209,7 +207,8 @@ void main() {
       await tester.tap(find.text('テスト番組'));
       await tester.pumpAndSettle();
       expect(find.byType(TitleDetailPage), findsOneWidget);
-      expect(find.text('再生'), findsOneWidget);
+      expect(find.text('再生'), findsNothing);
+      expect(find.text('このタイトルを削除'), findsOneWidget);
     },
   );
 
@@ -222,7 +221,8 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byType(TitleDetailPage), findsNothing);
     expect(find.byType(TitleDetailView), findsOneWidget);
-    expect(find.text('再生'), findsOneWidget);
+    expect(find.text('再生'), findsNothing);
+    expect(find.text('このタイトルを削除'), findsOneWidget);
   });
 
   testWidgets('phone width: tap pushes the detail page', (tester) async {
@@ -230,6 +230,7 @@ void main() {
     await tester.tap(find.text('テスト番組'));
     await tester.pumpAndSettle();
     expect(find.byType(TitleDetailPage), findsOneWidget);
-    expect(find.text('再生'), findsOneWidget);
+    expect(find.text('再生'), findsNothing);
+    expect(find.text('このタイトルを削除'), findsOneWidget);
   });
 }

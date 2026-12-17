@@ -325,8 +325,6 @@ void main() {
       schedules: _FakeSchedules(),
       titles: _Unused(),
       metadata: _Unused(),
-      live: _Unused(),
-      playback: _Unused(),
     );
     await tester.pumpWidget(
       ProviderScope(
@@ -399,13 +397,7 @@ class _FakeSchedules implements ScheduleService {
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
-class _Unused
-    implements
-        SettingsService,
-        TitleCatalogService,
-        MetadataService,
-        LiveCatalogService,
-        PlaybackEngine {
+class _Unused implements SettingsService, TitleCatalogService, MetadataService {
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }

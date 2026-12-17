@@ -12,39 +12,26 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:http/http.dart' as http;
 
 import '../core/core.dart';
-import '../core/dtcp/chase_resume.dart';
 import '../ui/epg_reserved_style.dart';
 import '../ui/nasuka_speech_policy.dart';
 import '../ui/player_deinterlace_policy.dart';
 import '../ui/auto_record_policy.dart';
 import '../ui/schedule_destination.dart';
 import '../ui/player_hwdec_policy.dart';
-import 'ake_socket.dart';
 import 'auto_record_checker.dart';
 import 'background_session_notifier.dart';
 import 'app_icon.dart';
-import 'credential_downloads.dart';
 import 'debug_log.dart';
 import 'external_browser.dart';
-import 'file_pick.dart';
 import 'log_export.dart';
 import 'log_folder.dart';
 import 'log_share.dart';
-import 'playback_event_log.dart';
 import 'multicast_lock.dart';
 import 'tailscale.dart';
 import 'variant.dart';
 import 'wakelock.dart';
 
 final httpClientProvider = Provider<http.Client>((ref) => http.Client());
-
-/// The device's Android SDK int (plan 139), read from the
-/// platform side once at startup (app/android_sdk.dart) and
-/// handed in as an override by the bootstrap; null — not
-/// Android, or the platform did not answer — in tests and
-/// headless contexts. The player screen branches the mpv
-/// initialization on it (app/mpv_compat.dart).
-final androidSdkIntProvider = Provider<int?>((ref) => null);
 
 /// The Tailscale platform helper (plan 175; see
 /// app/tailscale.dart). Unsupported platforms answer safe
@@ -153,13 +140,6 @@ final epgGuideCacheStoreProvider = Provider<KeyValueStore>(
   (ref) => InMemoryKeyValueStore(),
 );
 
-/// The DTCP-IP credential vault (Phase 5, plan 26.4). The pair
-/// itself is read only by the playback engine; the UI uses the
-/// summary provider below.
-final credentialStoreProvider = Provider<CredentialStore>(
-  (ref) => SecureCredentialStore(),
-);
-
 /// The key-value store behind [srmStoreProvider]. The SRM is
 /// DTCP protocol state (a revocation list) rewritten during AKE,
 /// so it lives in its own file, away from both the settings file
@@ -174,16 +154,6 @@ final srmKeyValueStoreProvider = Provider<KeyValueStore>(
 final srmStoreProvider = Provider<KeyValueSrmStore>(
   (ref) => KeyValueSrmStore(ref.watch(srmKeyValueStoreProvider)),
 );
-
-/// Non-sensitive facts about the imported pair for the settings UI
-/// (presence, device ID, certificate fingerprint). Invalidated
-/// after import / delete.
-final credentialSummaryProvider = FutureProvider<CredentialSummary?>((
-  ref,
-) async {
-  final credentials = await ref.watch(credentialStoreProvider).load();
-  return credentials == null ? null : CredentialSummary.of(credentials);
-});
 
 /// Whether the programme guide shows subchannels (plan 25;
 /// default off), persisted in the key-value store.
@@ -1110,51 +1080,6 @@ final debugLogDownloadsExporterProvider = Provider<DebugLogDownloadsExporter?>((
   return DebugLogDownloadsExporter(storeDirectory: dir);
 });
 
-/// The always-on playback event ring (fork import): records
-/// playback session events even while debug mode is off, into
-/// `debug_logs/playback_events.log`, where the share / folder /
-/// Downloads-export paths above collect it together with the
-/// debug logs. Null when there is no store directory (tests /
-/// headless contexts) — recording then simply does not happen.
-final playbackEventLogProvider = Provider<PlaybackEventRingLog?>((ref) {
-  final dir = ref.watch(storeDirectoryProvider);
-  if (dir == null) return null;
-  return PlaybackEventRingLog(dir);
-});
-
-/// Picks a file's bytes for the credential import (plan 84).
-/// Unlike the log actions above this needs no store directory,
-/// so it is always available.
-final fileBytesPickerProvider = Provider<FileBytesPicker>(
-  (ref) => FileBytesPicker(),
-);
-
-/// Scans the Downloads folder for credential files (plan 127).
-/// Android only: the other platforms have a working file picker
-/// and no Downloads convention this app targets, so the provider
-/// is null there and the import screen hides the entry.
-final credentialDownloadsScannerProvider =
-    Provider<CredentialDownloadsScanner?>(
-      (ref) => Platform.isAndroid ? CredentialDownloadsScanner() : null,
-    );
-
-final playbackEngineProvider = Provider<PlaybackEngine>(
-  (ref) => DtcpPlaybackEngine(
-    credentialStore: ref.watch(credentialStoreProvider),
-    srmStore: ref.watch(srmStoreProvider),
-    diag: ref.watch(diagLogProvider),
-    // Automatic drop recovery (plan 129) is Android-only: the
-    // platform of the in-car / tethering environments it was
-    // built for. Other platforms keep the previous behaviour.
-    autoReconnect: Platform.isAndroid,
-    bufferSecondsSource: () => ref.read(playbackBufferProvider),
-    eventLog: (event, [fields = const {}]) =>
-        ref.read(playbackEventLogProvider)?.record(event, fields),
-    akeConnectionFactory: (host, port) =>
-        nativeAkeConnectionFactory(host, port, diag: ref.read(diagLogProvider)),
-  ),
-);
-
 /// The per-device service bundle, assembled from a registration.
 /// Control URLs come from [NasneDevice.direct] (the measured
 /// fallback forms, plan 11.6) unless a described device is supplied.
@@ -1165,8 +1090,6 @@ class DeviceServices {
     required this.schedules,
     required this.titles,
     required this.metadata,
-    required this.live,
-    required this.playback,
   });
 
   final DeviceInfoService deviceInfo;
@@ -1174,8 +1097,6 @@ class DeviceServices {
   final ScheduleService schedules;
   final TitleCatalogService titles;
   final MetadataService metadata;
-  final LiveCatalogService live;
-  final PlaybackEngine playback;
 }
 
 DeviceServices assembleDeviceServices(
@@ -1183,12 +1104,7 @@ DeviceServices assembleDeviceServices(
   NasneDevice? describedDevice,
   http.Client? client,
   KeyValueStore? epgCacheStore,
-  KeyValueStore? srmKeyValueStore,
-  CredentialStore? credentialStore,
-  SrmStore? srmStore,
   DiagLog? diagLog,
-  int Function()? bufferSecondsSource,
-  PlaybackEventSink? eventLog,
 }) {
   final device = describedDevice ?? NasneDevice.direct(reg.host);
   final plain = WebApiTransport(reg.host, client: client);
@@ -1237,43 +1153,13 @@ DeviceServices assembleDeviceServices(
     // before any request was sent.
     deviceInfo: WebApiDeviceInfoService(authed),
     settings: WebApiSettingsService(authed),
-    schedules: SoapScheduleService(soap: soap, controlUrl: xsrs, diagLog: diagLog),
+    schedules: SoapScheduleService(
+      soap: soap,
+      controlUrl: xsrs,
+      diagLog: diagLog,
+    ),
     titles: catalog,
     metadata: metadata,
-    live: DlnaLiveCatalogService(metadata: metadata),
-    playback: DtcpPlaybackEngine(
-      bufferSecondsSource: bufferSecondsSource,
-      eventLog: eventLog,
-      chaseStatusSource: (title) async {
-        // Chase playback state (fork import): the catalog's
-        // fresh list carries the title's current recording
-        // flag and growing size snapshot.
-        final titles = await catalog.listTitles(withMetadata: false);
-        for (final t in titles) {
-          if (t.id == title.id) {
-            return ChaseRecordingStatus(
-              stillRecording: t.recordingFlag,
-              cleartextSize: t.res.isEmpty
-                  ? null
-                  : (t.originalRes ?? t.res.first).cleartextSize,
-              scheduledStart: t.scheduledStart ?? title.scheduledStart,
-            );
-          }
-        }
-        return const ChaseRecordingStatus(stillRecording: false);
-      },
-      autoReconnect: Platform.isAndroid,
-      credentialStore: credentialStore ?? SecureCredentialStore(),
-      srmStore:
-          srmStore ??
-          KeyValueSrmStore(srmKeyValueStore ?? InMemoryKeyValueStore()),
-      diag: diagLog ?? const DiagLog.none(),
-      akeConnectionFactory: (host, port) => nativeAkeConnectionFactory(
-        host,
-        port,
-        diag: diagLog ?? const DiagLog.none(),
-      ),
-    ),
   );
 }
 
@@ -1282,13 +1168,7 @@ final deviceServicesProvider = Provider.family<DeviceServices, RegisteredNasne>(
     reg,
     client: ref.watch(httpClientProvider),
     epgCacheStore: ref.watch(epgGuideCacheStoreProvider),
-    srmKeyValueStore: ref.watch(srmKeyValueStoreProvider),
-    credentialStore: ref.watch(credentialStoreProvider),
-    srmStore: ref.watch(srmStoreProvider),
     diagLog: ref.watch(diagLogProvider),
-    bufferSecondsSource: () => ref.read(playbackBufferProvider),
-    eventLog: (event, [fields = const {}]) =>
-        ref.read(playbackEventLogProvider)?.record(event, fields),
   ),
 );
 

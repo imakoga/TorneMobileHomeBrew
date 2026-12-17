@@ -23,13 +23,11 @@ import '../app/tailscale.dart';
 import '../core/core.dart';
 import 'antenna_monitor_screen.dart';
 import 'app_icon_screen.dart';
-import 'dtcp_credential_screen.dart';
 import 'epg_hidden_genres_screen.dart';
 import 'epg_reserved_style.dart';
 import 'error_messages.dart';
 import 'feature_credits.dart';
 import 'format.dart';
-import 'jikkyo_settings_screen.dart';
 import 'nasne_speed_test_screen.dart';
 import 'nasuka_speech_policy.dart';
 import 'player_deinterlace_policy.dart';
@@ -276,66 +274,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
             ),
           ),
           const Divider(),
-          _sectionTitle(context, '再生'),
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text('再生画質', style: Theme.of(context).textTheme.titleSmall),
-                const SizedBox(height: 8),
-                SegmentedButton<PlaybackQuality>(
-                  segments: const [
-                    ButtonSegment(value: PlaybackQuality.dr, label: Text('DR')),
-                    ButtonSegment(value: PlaybackQuality.x3, label: Text('3倍')),
-                    ButtonSegment(
-                      value: PlaybackQuality.mobile,
-                      label: Text('モバイル'),
-                    ),
-                  ],
-                  selected: {ref.watch(playbackQualityProvider)},
-                  onSelectionChanged: (selection) => ref
-                      .read(playbackQualityProvider.notifier)
-                      .set(selection.first),
-                ),
-                const SizedBox(height: 8),
-                Text(
-                  'TV 視聴と録画再生を開始するときの画質です。'
-                  '選んだ画質がない番組・録画では、取得できる画質で再生します。'
-                  '各視聴画面で画質を変更すると、この値も更新されます。',
-                  style: Theme.of(context).textTheme.bodySmall,
-                ),
-              ],
-            ),
-          ),
-          if (Platform.isWindows)
-            SwitchListTile(
-              secondary: const Icon(Icons.mouse_outlined),
-              title: const Text('Windowsでクリック式操作表示'),
-              subtitle: const Text('マウスを動かしても操作表示を出さず、映像のクリックで出し入れします'),
-              value: ref.watch(playerClickOsdProvider),
-              onChanged: (value) =>
-                  ref.read(playerClickOsdProvider.notifier).setEnabled(value),
-            ),
-          // The playback buffer setting is mobile / TV only
-          // this round (plan 126); the desktop builds do not
-          // show it.
-          if (!isDesktopStorePlatform) const PlaybackBufferSetting(),
-          // The background-pause auto-release (fork import,
-          // mod.15) is a mobile flow; desktop and TV do not
-          // pause playback into the background this way.
-          if ((Platform.isIOS || Platform.isAndroid) && !isTvVariant(context))
-            const BackgroundIdleReleaseSetting(),
-          // The video decode mode is Android only this round
-          // (plan 139): the failure it answers is Android
-          // hardware's, and the desktop builds are out of
-          // scope (see player_hwdec_policy.dart).
-          if (Platform.isAndroid) const VideoHwdecSetting(),
-          // The deinterlace mode (plan 187): interlaced
-          // original-quality video is played on every
-          // platform, so — unlike the decode mode above —
-          // this one is not Android-gated.
-          const DeinterlaceSetting(),
+          _sectionTitle(context, 'nasne'),
           // The antenna level screen (adopted from
           // nullpon19's fork): measures the selected
           // nasne's reception per physical channel.
@@ -364,61 +303,10 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
               ),
             ),
           const NasneHealthSetting(),
-          SwitchListTile(
-            title: const Text('次の話を自動再生'),
-            subtitle: const Text('シリーズの録画を再生し終えたら、続けて次の話を再生します'),
-            value: ref.watch(autoPlayNextEpisodeProvider),
-            onChanged: (value) =>
-                ref.read(autoPlayNextEpisodeProvider.notifier).set(value),
-          ),
           // The Tailscale entry (plan 175): Android and iOS.
           // Android hides it while the app is absent; iOS
           // always shows it (see tailscaleLaunchTileVisible).
           if (Platform.isAndroid || Platform.isIOS) const TailscaleLaunchTile(),
-          // The Niconico Jikkyo overlay (plan 176): off by
-          // default, switched here or from the player; the
-          // detail screen carries the look, timing and
-          // mapping settings.
-          SwitchListTile(
-            title: const Text('ニコニコ実況'),
-            subtitle: const Text('視聴・再生中の画面にニコニコ実況のコメントを表示します'),
-            value: ref.watch(jikkyoEnabledProvider),
-            onChanged: (value) =>
-                ref.read(jikkyoEnabledProvider.notifier).set(value),
-          ),
-          ListTile(
-            title: const Text('ニコニコ実況の表示設定'),
-            subtitle: Text(ref.watch(jikkyoSettingsProvider).summaryLabel),
-            trailing: const Icon(Icons.chevron_right),
-            onTap: () => Navigator.push(
-              context,
-              MaterialPageRoute<void>(
-                builder: (_) => const JikkyoSettingsScreen(),
-              ),
-            ),
-          ),
-          const Divider(),
-          _sectionTitle(context, '録画再生 (DTCP-IP)'),
-          ListTile(
-            title: const Text('DTCP-IP 資格情報'),
-            subtitle: Text(
-              ref
-                  .watch(credentialSummaryProvider)
-                  .when(
-                    data: (summary) =>
-                        summary == null ? '未インポート (再生には資格情報が必要です)' : 'インポート済み',
-                    loading: () => '確認中…',
-                    error: (_, _) => '読み込みエラー',
-                  ),
-            ),
-            trailing: const Icon(Icons.chevron_right),
-            onTap: () => Navigator.push(
-              context,
-              MaterialPageRoute<void>(
-                builder: (_) => const DtcpCredentialScreen(),
-              ),
-            ),
-          ),
           const Divider(),
           _sectionTitle(context, 'デバッグ'),
           SwitchListTile(
@@ -431,24 +319,22 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
             onChanged: (value) =>
                 ref.read(debugSettingsProvider.notifier).setMaster(value),
           ),
-          if (storeDir != null)
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
-              child: Text(
-                '再生の開始・終了・中断などの節目は、デバッグモードがオフでも'
-                '再生イベントログ (debug_logs/playback_events.log) に常時記録されます。',
-                style: Theme.of(context).textTheme.bodySmall,
-              ),
-            ),
           if (debugSettings.master) ...[
             for (final category in DiagCategory.values)
-              SwitchListTile(
-                title: Text(diagCategoryLabel(category)),
-                value: debugSettings.categories.contains(category),
-                onChanged: (value) => ref
-                    .read(debugSettingsProvider.notifier)
-                    .setCategory(category, value),
-              ),
+              if (!{
+                DiagCategory.ake,
+                DiagCategory.playback,
+                DiagCategory.miniGuide,
+                DiagCategory.deinterlace,
+                DiagCategory.continuousPlay,
+              }.contains(category))
+                SwitchListTile(
+                  title: Text(diagCategoryLabel(category)),
+                  value: debugSettings.categories.contains(category),
+                  onChanged: (value) => ref
+                      .read(debugSettingsProvider.notifier)
+                      .setCategory(category, value),
+                ),
             if (storeDir != null)
               Padding(
                 padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
@@ -478,10 +364,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 builder: (tileContext) => ListTile(
                   leading: const Icon(Icons.share),
                   title: const Text('デバッグログを共有'),
-                  subtitle: const Text(
-                    '保存済みの診断ログファイルを共有シートで送ります'
-                    ' (再生イベントログは常時記録され、合わせて送られます)',
-                  ),
+                  subtitle: const Text('保存済みの診断ログファイルを共有シートで送ります'),
                   enabled: !_sharingLogs,
                   onTap: _sharingLogs
                       ? null

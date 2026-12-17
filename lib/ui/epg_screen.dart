@@ -39,7 +39,6 @@ import 'epg_title_badges.dart';
 import 'epg_search_screen.dart';
 import 'error_messages.dart';
 import 'format.dart';
-import 'live_screen.dart';
 import 'schedule_form.dart';
 import 'epg_continuous_policy.dart';
 import 'epg_subchannel_visibility.dart';
@@ -806,12 +805,6 @@ class _EpgScreenState extends ConsumerState<EpgScreen> {
                     ref.watch(showSubchannelsProvider),
                   ),
                   hiddenGenres: ref.watch(hiddenEpgGenresProvider),
-                  onWatchEvent: (device, channel) => openLiveChannelForEpg(
-                    context,
-                    ref,
-                    reg: device,
-                    channel: channel,
-                  ),
                   onDeleteReserved: (schedule) =>
                       deleteScheduleAndInvalidate(ref, reg, schedule),
                   logos: multiple ? const {} : logos,
@@ -913,7 +906,6 @@ class _GuideView extends StatefulWidget {
     required this.onZoomUpdate,
     required this.guide,
     required this.hiddenGenres,
-    required this.onWatchEvent,
     required this.onDeleteReserved,
     required this.logos,
     required this.selectedDay,
@@ -949,10 +941,6 @@ class _GuideView extends StatefulWidget {
   /// Genres the viewer marked as not watched (plan 95):
   /// their tiles paint blank.
   final Set<int> hiddenGenres;
-
-  /// Opens live viewing for a guide channel (plan 95);
-  /// offered from the event detail while the event is on air.
-  final void Function(RegisteredNasne reg, Channel channel) onWatchEvent;
 
   /// Deletes the reservation covering a guide event
   /// (plan 124); wired by the screen to the device.
@@ -1084,7 +1072,6 @@ class _GuideViewState extends State<_GuideView> {
     final onZoomUpdate = widget.onZoomUpdate;
     final guide = widget.guide;
     final hiddenGenres = widget.hiddenGenres;
-    final onWatchEvent = widget.onWatchEvent;
     final onDeleteReserved = widget.onDeleteReserved;
     final logos = widget.logos;
     final selectedDay = widget.selectedDay;
@@ -1243,7 +1230,6 @@ class _GuideViewState extends State<_GuideView> {
                               metrics: metrics,
                               services: guide.services,
                               hiddenGenres: hiddenGenres,
-                              onWatchEvent: onWatchEvent,
                               onDeleteReserved: onDeleteReserved,
                               timelineStart: timelineStart,
                               timelineEnd: timelineEnd,
@@ -1587,7 +1573,6 @@ class _DayGrid extends StatefulWidget {
     required this.metrics,
     required this.services,
     required this.hiddenGenres,
-    required this.onWatchEvent,
     required this.onDeleteReserved,
     required this.timelineStart,
     required this.timelineEnd,
@@ -1608,7 +1593,6 @@ class _DayGrid extends StatefulWidget {
   final EpgZoomMetrics metrics;
   final List<EpgServiceGuide> services;
   final Set<int> hiddenGenres;
-  final void Function(RegisteredNasne reg, Channel channel) onWatchEvent;
 
   /// Deletes the reservation covering a guide event
   /// (plan 124); wired by the screen to the device.
@@ -1676,7 +1660,6 @@ class _DayGridState extends State<_DayGrid> {
     final metrics = widget.metrics;
     final services = widget.services;
     final hiddenGenres = widget.hiddenGenres;
-    final onWatchEvent = widget.onWatchEvent;
     final onDeleteReserved = widget.onDeleteReserved;
     final timelineStart = widget.timelineStart;
     final timelineEnd = widget.timelineEnd;
@@ -1812,10 +1795,6 @@ class _DayGridState extends State<_DayGrid> {
                                   event,
                                 ),
                                 onDeleteReserved: onDeleteReserved,
-                                onWatch: () => onWatchEvent(
-                                  widget.sources[services[i]]?.first ?? reg,
-                                  services[i].channel,
-                                ),
                               ),
                           ],
                         ),
@@ -1860,7 +1839,6 @@ class _EventTile extends StatelessWidget {
     required this.reservedSchedule,
     required this.multiDeviceReservations,
     required this.onDeleteReserved,
-    required this.onWatch,
     required this.metrics,
   });
 
@@ -1903,11 +1881,6 @@ class _EventTile extends StatelessWidget {
 
   /// Deletes [reservedSchedule] on the device (plan 124).
   final Future<void> Function(RecordSchedule schedule) onDeleteReserved;
-
-  /// Opens live viewing for this tile's channel (plan 95);
-  /// the detail dialog offers it only while the event is on
-  /// air.
-  final VoidCallback onWatch;
 
   /// The grid's geometry at the current zoom scale
   /// (epg_zoom.dart).
@@ -2006,7 +1979,6 @@ class _EventTile extends StatelessWidget {
                     channel: channel,
                     channelName: channelName,
                     event: event,
-                    onWatch: onWatch,
                     multiDeviceReservations: multiDeviceReservations,
                     reservedSchedule: reservedSchedule,
                     onDeleteReserved: onDeleteReserved,
@@ -2110,13 +2082,6 @@ class _EventTile extends StatelessWidget {
 /// path as a manual reservation. Events that have already
 /// ended cannot be reserved.
 ///
-/// Watch from the guide (plan 95): while the event is on air,
-/// [onWatch] — wired by the caller to the channel's live
-/// viewing — is offered next to the reservation. Before the
-/// start and after the end there is nothing of this event to
-/// watch (the live stream carries whatever is on air then),
-/// so the action is not shown at all.
-///
 /// Delete from the guide (plan 124): when the event is
 /// already reserved — [reservedSchedule] is the concrete
 /// reservation the guide's marking matched (plan 120) —
@@ -2128,14 +2093,11 @@ void showEpgEventDetail(
   required Channel channel,
   required String channelName,
   required EpgEvent event,
-  VoidCallback? onWatch,
   bool multiDeviceReservations = false,
   RecordSchedule? reservedSchedule,
   Future<void> Function(RecordSchedule schedule)? onDeleteReserved,
 }) {
   final now = DateTime.now();
-  final watchable =
-      onWatch != null && !event.start.isAfter(now) && event.end.isAfter(now);
   showDialog<void>(
     context: context,
     builder: (dialogContext) => !multiDeviceReservations
@@ -2154,12 +2116,6 @@ void showEpgEventDetail(
                         ),
                       ),
                     );
-                  }
-                : null,
-            onWatch: watchable
-                ? () {
-                    Navigator.of(dialogContext).pop();
-                    onWatch();
                   }
                 : null,
             onDeleteReservation:
@@ -2207,12 +2163,6 @@ void showEpgEventDetail(
                             ),
                           ),
                         );
-                      }
-                    : null,
-                onWatch: watchable
-                    ? () {
-                        Navigator.of(dialogContext).pop();
-                        onWatch();
                       }
                     : null,
                 onDeleteReservation: matches.isEmpty
@@ -2316,7 +2266,6 @@ class EpgEventDetailDialog extends StatelessWidget {
     required this.event,
     required this.channelName,
     this.onReserve,
-    this.onWatch,
     this.onDeleteReservation,
     this.reservationDeviceNames = const [],
     this.allowAdditionalReservation = false,
@@ -2328,10 +2277,6 @@ class EpgEventDetailDialog extends StatelessWidget {
   /// Opens the prefilled reservation form (plan 28); null when
   /// the event has already ended.
   final VoidCallback? onReserve;
-
-  /// Opens the channel's live viewing (plan 95); null unless
-  /// the event is on air now.
-  final VoidCallback? onWatch;
 
   /// Deletes the reservation this event already has
   /// (plan 124); when given, it replaces the reservation
@@ -2347,7 +2292,7 @@ class EpgEventDetailDialog extends StatelessWidget {
     final genreLabel = epgGenreLabel(event.genreLevel1);
     // TV: the primary action (reserve — or delete, which
     // replaces it for a reserved event (plan 124) — else
-    // watch, else close) takes focus as the dialog opens
+    // else close) takes focus as the dialog opens
     // (plan 134). Exactly one action carries autofocus in
     // every combination; the destructive step itself is the
     // confirmation behind the delete action, which focuses
@@ -2411,21 +2356,10 @@ class EpgEventDetailDialog extends StatelessWidget {
       ),
       actions: [
         TextButton(
-          autofocus:
-              tv &&
-              onWatch == null &&
-              onReserve == null &&
-              onDeleteReservation == null,
+          autofocus: tv && onReserve == null && onDeleteReservation == null,
           onPressed: () => Navigator.of(context).pop(),
           child: const Text('閉じる'),
         ),
-        if (onWatch != null)
-          FilledButton.icon(
-            autofocus: tv && onReserve == null && onDeleteReservation == null,
-            onPressed: onWatch,
-            icon: const Icon(Icons.live_tv, size: 18),
-            label: const Text('試聴'),
-          ),
         if (onDeleteReservation != null)
           FilledButton.icon(
             autofocus: tv,

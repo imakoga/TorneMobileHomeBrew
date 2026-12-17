@@ -12,13 +12,8 @@
 /// the timestamps (and the gap between them) show when the
 /// process stopped and resumed relative to the playback records.
 ///
-/// Records go under the playback category: the transitions that
-/// matter are the ones around playback, and the field workflow
-/// enables that category for wakelock diagnosis, so the two
-/// record streams land in the same slice of the log. The sink
-/// stamps each line when the record is made (not when the write
-/// lands), so a transition queued just before a suspension still
-/// carries the transition's own time.
+/// Records go under the UI category. The sink stamps each line
+/// when the record is made, not when the write lands.
 library;
 
 import 'package:flutter/widgets.dart';
@@ -39,6 +34,6 @@ class LifecycleLogger extends WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    _diag(DiagCategory.playback, 'app lifecycle: ${state.name}');
+    _diag(DiagCategory.ui, 'app lifecycle: ${state.name}');
   }
 }

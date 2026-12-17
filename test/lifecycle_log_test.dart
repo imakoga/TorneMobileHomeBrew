@@ -1,7 +1,7 @@
 /// App lifecycle logging tests (plan 36): every transition the
 /// platform reports is written to the diagnostics log under the
-/// playback category, so a field log can show when the process
-/// was suspended and resumed around a playback session.
+/// UI category so a field log can show when the process was
+/// suspended and resumed.
 library;
 
 import 'package:flutter/widgets.dart';
@@ -24,13 +24,13 @@ void main() {
       );
     });
 
-    test('each transition is recorded under the playback category', () {
+    test('each transition is recorded under the UI category', () {
       for (final state in AppLifecycleState.values) {
         logger.didChangeAppLifecycleState(state);
       }
       expect(records, [
         for (final state in AppLifecycleState.values)
-          'playback: app lifecycle: ${state.name}',
+          'ui: app lifecycle: ${state.name}',
       ]);
     });
 
@@ -39,9 +39,9 @@ void main() {
       logger.didChangeAppLifecycleState(AppLifecycleState.paused);
       logger.didChangeAppLifecycleState(AppLifecycleState.resumed);
       expect(records, [
-        'playback: app lifecycle: inactive',
-        'playback: app lifecycle: paused',
-        'playback: app lifecycle: resumed',
+        'ui: app lifecycle: inactive',
+        'ui: app lifecycle: paused',
+        'ui: app lifecycle: resumed',
       ]);
     });
 

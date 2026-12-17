@@ -220,9 +220,7 @@ void main() {
       );
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 100));
-      await tester.ensureVisible(find.text('再生画質'));
-      await tester.pump();
-      expect(find.text('再生画質'), findsOneWidget);
+      expect(find.text('再生画質'), findsNothing);
       expect(find.text('再生バッファ'), findsNothing);
     });
   });

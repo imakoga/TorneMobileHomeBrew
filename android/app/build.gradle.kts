@@ -76,8 +76,7 @@ android {
     // lower minSdk so Fire OS 6 / Android TV hardware below API
     // 29 can install it. 24 is the floor: the Flutter tool
     // migrates lower values back to flutter.minSdkVersion (24 in
-    // Flutter 3.50), and flutter_secure_storage /
-    // flutter_plugin_android_lifecycle also declare 24.
+    // Flutter 3.50).
     flavorDimensions += "edition"
 
     productFlavors {

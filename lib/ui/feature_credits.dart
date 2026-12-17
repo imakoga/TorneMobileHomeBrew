@@ -272,6 +272,7 @@ class FeatureCreditsScreen extends StatelessWidget {
       appBar: AppBar(title: const Text('取り込み元の機能')),
       body: ListView(
         children: [
+          const ListTile(title: Text('再生・TV視聴に関する項目は過去の取り込み記録です。現在は利用できません。')),
           for (final credit in featureCredits)
             ListTile(
               title: Text(credit.name),

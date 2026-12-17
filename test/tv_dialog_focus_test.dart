@@ -14,61 +14,12 @@
 /// from dtcp_kat.dart — never real credentials.
 library;
 
-import 'dart:convert';
-
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:tmhb/app/credential_downloads.dart';
-import 'package:tmhb/app/providers.dart';
 import 'package:tmhb/app/variant.dart';
-import 'package:tmhb/core/core.dart';
-import 'package:tmhb/ui/dtcp_credential_screen.dart';
 import 'package:tmhb/ui/widgets.dart';
-
-import 'dtcp_kat.dart';
-
-InMemoryCredentialStore _store() =>
-    InMemoryCredentialStore(authorityKeys: [hexToBytes(katAuthPub)]);
-
-Uint8List _envBytes(String certificate, String privateKey) =>
-    Uint8List.fromList(
-      utf8.encode(
-        'PYDTCPIP_CERTIFICATE=$certificate\n'
-        'PYDTCPIP_PRIVATE_KEY=$privateKey\n',
-      ),
-    );
-
-Widget _app(
-  AppVariant variant,
-  CredentialStore store,
-  CredentialDownloadsScanner scanner,
-) {
-  return ProviderScope(
-    overrides: [
-      appVariantProvider.overrideWithValue(variant),
-      credentialStoreProvider.overrideWithValue(store),
-      credentialDownloadsScannerProvider.overrideWithValue(scanner),
-    ],
-    child: const MaterialApp(home: DtcpCredentialScreen()),
-  );
-}
-
-CredentialDownloadsScanner _oneCandidateScanner() => CredentialDownloadsScanner(
-  scanDownloads: () async => [
-    DownloadsScannedFile(
-      name: 'credentials.env',
-      bytes: _envBytes(katSinkCert, katSinkPriv),
-    ),
-  ],
-);
-
-/// The candidate row inside the open chooser dialog.
-Finder _candidateTile() => find.descendant(
-  of: find.byType(AlertDialog),
-  matching: find.byType(ListTile),
-);
 
 /// Whether the primary focus sits inside the widget [finder]
 /// resolves to.
@@ -89,83 +40,7 @@ bool focusIsInside(Finder finder) {
   return inside;
 }
 
-Future<void> _openChooser(WidgetTester tester) async {
-  tester.view.physicalSize = const Size(1920, 1080);
-  tester.view.devicePixelRatio = 1.0;
-  addTearDown(tester.view.reset);
-  await tester.tap(find.text('Downloads から探す'));
-  await tester.pumpAndSettle();
-  expect(find.text('資格情報ファイルが見つかりました'), findsOneWidget);
-}
-
 void main() {
-  group('Downloads candidate dialogs on the TV variant', () {
-    testWidgets('the first candidate holds focus as the list opens', (
-      tester,
-    ) async {
-      await tester.pumpWidget(
-        _app(AppVariant.tv, _store(), _oneCandidateScanner()),
-      );
-      await tester.pumpAndSettle();
-      await _openChooser(tester);
-
-      expect(focusIsInside(_candidateTile()), isTrue);
-    });
-
-    testWidgets('remote keys alone select, confirm and import', (tester) async {
-      final store = _store();
-      await tester.pumpWidget(
-        _app(AppVariant.tv, store, _oneCandidateScanner()),
-      );
-      await tester.pumpAndSettle();
-      await _openChooser(tester);
-
-      // OK on the focused candidate opens the confirmation.
-      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
-      await tester.pumpAndSettle();
-      expect(find.text('資格情報を取り込む'), findsOneWidget);
-
-      // The confirmation's focus is on 取り込む: OK imports.
-      expect(focusIsInside(find.widgetWithText(TextButton, '取り込む')), isTrue);
-      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
-      await tester.pumpAndSettle();
-      expect(await store.hasCredentials, isTrue);
-    });
-
-    testWidgets('remote keys alone can cancel the candidate list', (
-      tester,
-    ) async {
-      final store = _store();
-      await tester.pumpWidget(
-        _app(AppVariant.tv, store, _oneCandidateScanner()),
-      );
-      await tester.pumpAndSettle();
-      await _openChooser(tester);
-
-      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
-      await tester.pump();
-      expect(focusIsInside(find.widgetWithText(TextButton, 'キャンセル')), isTrue);
-      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
-      await tester.pumpAndSettle();
-
-      expect(find.text('資格情報ファイルが見つかりました'), findsNothing);
-      expect(find.text('資格情報を取り込む'), findsNothing);
-      expect(await store.hasCredentials, isFalse);
-    });
-  });
-
-  group('Downloads candidate dialogs on the standard variant', () {
-    testWidgets('the list opens with no autofocus, as before', (tester) async {
-      await tester.pumpWidget(
-        _app(AppVariant.standard, _store(), _oneCandidateScanner()),
-      );
-      await tester.pumpAndSettle();
-      await _openChooser(tester);
-
-      expect(focusIsInside(_candidateTile()), isFalse);
-    });
-  });
-
   group('shared confirmation dialog', () {
     testWidgets('on TV, focus starts on cancel, not the action', (
       tester,

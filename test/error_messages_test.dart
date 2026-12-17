@@ -7,10 +7,8 @@
 library;
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:material_ui/material_ui.dart';
 import 'package:tmhb/core/core.dart';
 import 'package:tmhb/ui/error_messages.dart';
-import 'package:tmhb/ui/playback_launcher.dart';
 
 void main() {
   group('userMessageForError carries no transport codes', () {
@@ -102,41 +100,6 @@ void main() {
         errorDetailText(NasneError.unsupported('dtcp:start')),
         '分類: unsupported / 発生元: dtcp:start',
       );
-    });
-  });
-
-  group('showPlaybackErrorDialog', () {
-    testWidgets('leads with the plain wording; detail is collapsed', (
-      tester,
-    ) async {
-      final error = NasneError.http(514, 'webapi:/x');
-      await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
-            body: Builder(
-              builder: (context) => TextButton(
-                onPressed: () => showPlaybackErrorDialog(context, error),
-                child: const Text('開く'),
-              ),
-            ),
-          ),
-        ),
-      );
-      await tester.tap(find.text('開く'));
-      await tester.pumpAndSettle();
-
-      // The plain explanation and the next step lead.
-      expect(find.text('再生を開始できませんでした'), findsOneWidget);
-      expect(find.text('nasne からエラーが返りました。'), findsOneWidget);
-      expect(find.textContaining('しばらく待ってから'), findsOneWidget);
-      // The classification is not in the viewer's face.
-      expect(find.textContaining('分類: http'), findsNothing);
-
-      // It is one tap away, under 詳細.
-      await tester.tap(find.text('詳細'));
-      await tester.pumpAndSettle();
-      expect(find.textContaining('分類: http'), findsOneWidget);
-      expect(find.textContaining('コード: 514'), findsOneWidget);
     });
   });
 }

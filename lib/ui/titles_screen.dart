@@ -73,11 +73,6 @@ import 'channel_badge.dart';
 import 'epg_title_badges.dart';
 import 'error_messages.dart';
 import 'format.dart';
-import 'playback_launcher.dart';
-import 'player_chase_policy.dart';
-import 'player_next_episode_policy.dart';
-import 'player_playlist_policy.dart';
-import 'player_screen.dart';
 import 'title_list_filter.dart';
 import 'title_selection_policy.dart';
 import 'schedules_screen.dart' show twoPaneBreakpoint;
@@ -626,9 +621,7 @@ class _AllTitleListState extends ConsumerState<_AllTitleList> {
               children: [
                 const Padding(
                   padding: EdgeInsets.fromLTRB(16, 8, 16, 0),
-                  child: Text(
-                    '全 nasne の録画を表示中。複数選択・連続再生は表示対象から nasne を選んで操作できます。',
-                  ),
+                  child: Text('全 nasne の録画を表示中。複数選択は表示対象から nasne を選んで操作できます。'),
                 ),
                 Padding(
                   padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
@@ -892,9 +885,7 @@ class _TitleListState extends ConsumerState<_TitleList> {
   String? _genre;
   bool _unwatchedOnly = false;
 
-  /// Multi-selection, shared by the bulk deletion and
-  /// continuous playback (see title_selection_policy.dart
-  /// and player_playlist_policy.dart): while [_selecting]
+  /// Multi-selection for bulk deletion: while [_selecting]
   /// the rows carry checkboxes instead of thumbnails and a
   /// tap toggles the title's membership in [_selectedIds]
   /// instead of opening its detail. What a selected title
@@ -902,20 +893,6 @@ class _TitleListState extends ConsumerState<_TitleList> {
   /// each action's start.
   bool _selecting = false;
   final Set<String> _selectedIds = {};
-
-  /// A continuous-playlist start is in flight: the first
-  /// title's session takes a second or more to begin, and
-  /// a second tap in that window must not start a second
-  /// playlist (the same re-entrancy guard as the detail
-  /// view's playback start, plan 35).
-  bool _playlistStarting = false;
-
-  /// The playlist title currently on screen, tracked so
-  /// the player's resume report — a single sink fixed when
-  /// the screen is built — lands on the title actually
-  /// being watched as the queue advances. Set at the
-  /// playlist's start and by each advance's starter.
-  RecordedTitle? _playlistCurrent;
 
   @override
   void dispose() {
@@ -1053,124 +1030,6 @@ class _TitleListState extends ConsumerState<_TitleList> {
       skipped: skipped,
     );
     if (mounted) _exitSelection();
-  }
-
-  /// Starts continuous playback of the selected titles
-  /// (plan 190; see player_playlist_policy.dart): the queue
-  /// is the selected titles in the current view's order,
-  /// snapshotted here, and the player advances through it
-  /// on the next-episode mechanism with the playlist's own
-  /// starter — the series autoplay is not consulted, and
-  /// nothing is appended after the queue's last title.
-  /// Every queued title starts at its head (no resume).
-  Future<void> _playSelected(List<RecordedTitle> view) async {
-    if (_playlistStarting) return;
-    final queue = continuousPlaylistQueue(
-      view: view,
-      selectedIds: _selectedIds,
-    );
-    if (queue.isEmpty) {
-      showSnack(context, '連続再生できるタイトルがありません');
-      return;
-    }
-    final engine = ref.read(deviceServicesProvider(widget.reg)).playback;
-    if (!engine.isSupported) {
-      await showPlaybackUnsupportedDialog(context, subject: '録画の再生');
-      return;
-    }
-    final first = queue.first;
-    if (first.res.isEmpty) {
-      showSnack(context, '再生可能なコンテンツがありません');
-      return;
-    }
-    final diag = ref.read(diagLogProvider);
-    final notQueued = _selectedIds.length - queue.length;
-    if (notQueued > 0) {
-      // Selected titles the current view no longer shows,
-      // or that started recording after being selected:
-      // named in count, never silently dropped.
-      showSnack(context, '選択中の $notQueued 件は連続再生に含まれません');
-    }
-    diag(
-      DiagCategory.continuousPlay,
-      'playlist: starting ${queue.length} titles in list order, '
-      'first "${first.title}"',
-    );
-    final quality = ref.read(playbackQualityProvider);
-    final res = first.res.resForPreferredQuality(quality) ?? first.res.first;
-    setState(() => _playlistStarting = true);
-    _playlistCurrent = first;
-    try {
-      await startPlaybackAndShowPlayer(
-        context: context,
-        ref: ref,
-        start: () => engine.startPlayback(first, res),
-        buildPlayer: (session) => PlayerScreen(
-          title: first.title,
-          session: session,
-          currentEpisode: first,
-          continuousPlaylist: true,
-          nextEpisode: continuousPlaylistFollowing(queue, first),
-          onPlayNextEpisode: (episode) => _startPlaylistTitle(queue, episode),
-          onEpisodeCompleted: (finished) => reportResumePosition(
-            ref: ref,
-            reg: widget.reg,
-            titleId: finished.id,
-            position: Duration.zero,
-          ),
-          onResumePosition: (position) => reportResumePosition(
-            ref: ref,
-            reg: widget.reg,
-            titleId: (_playlistCurrent ?? first).id,
-            position: position,
-          ),
-        ),
-        unsupportedSubject: '録画の再生',
-      );
-    } finally {
-      if (mounted) {
-        setState(() => _playlistStarting = false);
-        _exitSelection();
-      }
-    }
-  }
-
-  /// The playlist's next-title starter: begins [episode]
-  /// at its head with the saved playback quality and
-  /// resolves the title after it in the snapshotted queue,
-  /// so the chain advances without re-reading the list.
-  /// Null when the title cannot be started — the advance
-  /// then does not happen and the finished title's screen
-  /// state stands, as with a failed next episode.
-  Future<NextEpisodePlayback?> _startPlaylistTitle(
-    List<RecordedTitle> queue,
-    RecordedTitle episode,
-  ) async {
-    final diag = ref.read(diagLogProvider);
-    if (episode.res.isEmpty) {
-      diag(
-        DiagCategory.continuousPlay,
-        'playlist: "${episode.title}" has no playable res; advance stops',
-      );
-      return null;
-    }
-    final engine = ref.read(deviceServicesProvider(widget.reg)).playback;
-    if (!engine.isSupported) return null;
-    final quality = ref.read(playbackQualityProvider);
-    final res =
-        episode.res.resForPreferredQuality(quality) ?? episode.res.first;
-    final session = await engine.startPlayback(episode, res);
-    _playlistCurrent = episode;
-    final index = queue.indexWhere((t) => t.id == episode.id);
-    diag(
-      DiagCategory.continuousPlay,
-      'playlist: started ${index + 1}/${queue.length} "${episode.title}"',
-    );
-    return NextEpisodePlayback(
-      session: session,
-      title: episode,
-      followingEpisode: continuousPlaylistFollowing(queue, episode),
-    );
   }
 
   void _clearFilters() {
@@ -1362,12 +1221,6 @@ class _TitleListState extends ConsumerState<_TitleList> {
                 TextButton(
                   onPressed: _exitSelection,
                   child: const Text('キャンセル'),
-                ),
-                OutlinedButton(
-                  onPressed: _selectedIds.isEmpty || _playlistStarting
-                      ? null
-                      : () => _playSelected(view),
-                  child: const Text('連続再生'),
                 ),
                 FilledButton(
                   onPressed: _selectedIds.isEmpty
@@ -1798,29 +1651,6 @@ class TitleDetailView extends ConsumerStatefulWidget {
 }
 
 class _TitleDetailViewState extends ConsumerState<TitleDetailView> {
-  /// Playback quality choice (plan 33; explicit DR / 3倍 /
-  /// モバイル since the KAI fork import). The visit starts
-  /// from the saved quality (playbackQualityProvider) and a
-  /// change here writes back to it, so the choice carries to
-  /// the next viewing. Null until the viewer touches the
-  /// choice on this visit — the saved value, including its
-  /// asynchronous restore, shows through meanwhile.
-  PlaybackQuality? _qualityChoice;
-
-  /// The quality in effect on this visit: this screen's own
-  /// choice once made, the saved quality otherwise.
-  PlaybackQuality get _quality =>
-      _qualityChoice ?? ref.read(playbackQualityProvider);
-
-  /// A playback start is in flight (plan 35). Starting takes a
-  /// second or more (credentials -> HEAD -> AKE -> proxy); the
-  /// build-13 field log showed a second tap in that window
-  /// starting a whole second session, whose player screen then
-  /// shared — and dropped — the first one's wakelock. While a
-  /// start is in flight the button is disabled and _play is
-  /// re-entrancy-guarded.
-  bool _starting = false;
-
   /// A protection update is in flight (plan 98). The switch is
   /// disabled meanwhile: a second flip would be built from the
   /// same listed document as the first, and the two updates
@@ -1850,20 +1680,11 @@ class _TitleDetailViewState extends ConsumerState<TitleDetailView> {
     final t = title;
     final multiple = (ref.watch(registrationsProvider).value?.length ?? 0) > 1;
     final names = ref.watch(nasneDisplayNamesProvider);
-    // The quality choice in effect: this visit's own choice
-    // once made, the saved quality otherwise. Watching the
-    // saved quality rebuilds this view when its asynchronous
-    // restore lands.
-    final PlaybackQuality preferredQuality =
-        _qualityChoice ?? ref.watch(playbackQualityProvider);
     // The protection state this view shows is the loaded
     // list's: a successful toggle rewrites it there (plan 103),
     // and this view is rebuilt with the updated title.
     final protectValue = t.protectFlag;
     final channels = ref.watch(channelsProvider(reg)).value;
-    final credentialSummary = ref.watch(credentialSummaryProvider);
-    final credentialsMissing =
-        credentialSummary.hasValue && credentialSummary.value == null;
     final sizeBytes = t.res
         .map((r) => r.cleartextSize)
         .whereType<int>()
@@ -1872,11 +1693,6 @@ class _TitleDetailViewState extends ConsumerState<TitleDetailView> {
       for (final r in t.res)
         if (r.quality != null) r.quality!,
     ];
-    // Only the qualities this title actually offers are
-    // presented; the saved preference resolves onto one of
-    // them (core/playback_quality.dart).
-    final availableQualities = t.res.availableQualities;
-    final effectiveQuality = t.res.effectiveQuality(preferredQuality);
     return ListView(
       padding: const EdgeInsets.all(16),
       // TV: D-pad traversal can only move to children the
@@ -1975,40 +1791,6 @@ class _TitleDetailViewState extends ConsumerState<TitleDetailView> {
           Text(t.longDescription!),
         ],
         const SizedBox(height: 24),
-        if (availableQualities.length > 1) ...[
-          Text('再生画質', style: Theme.of(context).textTheme.titleSmall),
-          const SizedBox(height: 8),
-          SegmentedButton<PlaybackQuality>(
-            segments: [
-              for (final quality in availableQualities)
-                ButtonSegment(
-                  value: quality,
-                  label: Text(t.res.qualityLabel(quality)),
-                ),
-            ],
-            selected: {effectiveQuality!},
-            onSelectionChanged: (selection) {
-              setState(() => _qualityChoice = selection.first);
-              ref.read(playbackQualityProvider.notifier).set(selection.first);
-            },
-          ),
-          const SizedBox(height: 16),
-        ],
-        FilledButton.icon(
-          onPressed: _starting ? null : () => _play(context, ref),
-          icon: const Icon(Icons.play_arrow),
-          label: Text(title.recordingFlag ? '追っかけ再生' : '再生'),
-        ),
-        // The credential note shows only while no pair is
-        // imported (plan 86.2): as a permanent fixture it told
-        // people who had already imported that they still had
-        // something to do. While the state is loading nothing
-        // is shown, so the text never flickers in and out.
-        if (credentialsMissing) ...[
-          const SizedBox(height: 8),
-          const Text('録画の再生には資格情報のインポートが必要です。'),
-        ],
-        const SizedBox(height: 24),
         OutlinedButton.icon(
           onPressed: () => deleteRecordedTitle(
             context: context,
@@ -2027,195 +1809,6 @@ class _TitleDetailViewState extends ConsumerState<TitleDetailView> {
           ),
         ),
       ],
-    );
-  }
-
-  /// The episode after [current] in its series folder, from
-  /// the loaded title list (fork import). The grouping runs
-  /// over the current snapshot; a title in no folder — or a
-  /// list that has not loaded — has no next episode.
-  RecordedTitle? _resolveFollowing(RecordedTitle current) {
-    final all = ref.read(titlesProvider(reg)).value?.titles;
-    if (all == null || all.isEmpty) return null;
-    for (final group in groupRecordedTitles(
-      all,
-      sort: TitleSortOrder.recordedOldest,
-    )) {
-      if (!group.isFolder) continue;
-      if (group.titles.any((t) => t.id == current.id)) {
-        return resolveNextEpisodeInSeries(
-          current: current,
-          groupTitles: group.titles,
-        );
-      }
-    }
-    return null;
-  }
-
-  /// The player's next-episode starter (fork import): begins
-  /// [episode] at its head (autoplay never resumes — the
-  /// episode has not been watched yet in this sitting) and
-  /// resolves the episode after it, so a chain advances.
-  Future<NextEpisodePlayback?> _startNextEpisode(
-    WidgetRef ref,
-    RecordedTitle episode,
-  ) async {
-    if (episode.res.isEmpty) return null;
-    final engine = ref.read(deviceServicesProvider(reg)).playback;
-    if (!engine.isSupported) return null;
-    final res =
-        episode.res.resForPreferredQuality(_quality) ?? episode.res.first;
-    final session = await engine.startPlayback(episode, res);
-    return NextEpisodePlayback(
-      session: session,
-      title: episode,
-      followingEpisode: _resolveFollowing(episode),
-    );
-  }
-
-  /// The player's chase follow-on starter (fork import):
-  /// re-reads the title list, finds the following programme on
-  /// the same channel that is itself recording, and starts
-  /// chasing it. A stale snapshot would miss a recording that
-  /// began after the list loaded, so the list is re-fetched
-  /// here rather than read from the provider.
-  Future<NextEpisodePlayback?> _startChaseFollow(
-    WidgetRef ref,
-    RecordedTitle finished,
-  ) async {
-    final services = ref.read(deviceServicesProvider(reg));
-    final List<RecordedTitle> titles;
-    try {
-      titles = await services.titles.listTitles(withMetadata: false);
-    } catch (_) {
-      return null;
-    }
-    final next = nextChaseTitle(current: finished, titles: titles);
-    if (next == null || next.res.isEmpty) return null;
-    if (!services.playback.isSupported) return null;
-    final res = next.res.resForPreferredQuality(_quality) ?? next.res.first;
-    final session = await services.playback.startPlayback(next, res);
-    return NextEpisodePlayback(session: session, title: next);
-  }
-
-  Future<void> _play(BuildContext context, WidgetRef ref) async {
-    if (_starting) return;
-    final engine = ref.read(deviceServicesProvider(reg)).playback;
-    if (!engine.isSupported) {
-      await showPlaybackUnsupportedDialog(context, subject: '録画の再生');
-      return;
-    }
-    if (title.res.isEmpty) {
-      showSnack(context, '再生可能なコンテンツがありません');
-      return;
-    }
-    final res = title.res.resForPreferredQuality(_quality) ?? title.res.first;
-    // Resume (plan 86): a title the viewer stopped midway offers
-    // its recorded position. Ask before starting — beginning a
-    // session is the expensive step, and the choice belongs
-    // before it, not after. A recording in progress offers no
-    // resume (plan 90): a chase always starts at the head.
-    var initialStart = title.recordingFlag ? null : resumeStartOf(title);
-    if (initialStart != null) {
-      final resume = await showResumeChoiceDialog(context, initialStart);
-      if (!context.mounted) return;
-      if (resume == null) return;
-      // Continuing opens a little before the recorded position:
-      // the context rewind of resumeRewind (plan 98 / 102).
-      initialStart = resume ? resumePlaybackStartOf(title) : null;
-    }
-    setState(() => _starting = true);
-    try {
-      await startPlaybackAndShowPlayer(
-        context: context,
-        ref: ref,
-        start: () => engine.startPlayback(title, res),
-        buildPlayer: (session) => PlayerScreen(
-          title: title.title,
-          session: session,
-          initialStart: initialStart,
-          // Leaving the player reports where the viewing
-          // stopped (plan 102), so the unit's resume point is
-          // there for the next viewing — in this app or in
-          // the official client — and the loaded list follows
-          // the report at once (plan 104 follow-up).
-          // A chase viewing reports no resume position (plan
-          // 90): the resume write's meaning for a title still
-          // being recorded is unmeasured, so the callback is
-          // withheld rather than guessed at.
-          onResumePosition: title.recordingFlag
-              ? null
-              : (position) => reportResumePosition(
-                  ref: ref,
-                  reg: reg,
-                  titleId: title.id,
-                  position: position,
-                ),
-          // The chapter points load as the player opens
-          // (plan 112); the service validates them against
-          // the listed duration, and an empty answer leaves
-          // the player without chapter controls.
-          loadChapters: () => ref
-              .read(deviceServicesProvider(reg))
-              .titles
-              .fetchChapters(
-                title.id,
-                durationSeconds: title.scheduledDurationSeconds ?? 0,
-              ),
-          // Next-episode autoplay (fork import): the setting
-          // gates whether a next episode is offered at all; the
-          // player only ever sees an offered episode. A chase
-          // takes the follow-on path below instead.
-          currentEpisode: title,
-          chase: title.recordingFlag,
-          onChaseFollowNext: title.recordingFlag
-              ? (finished) => _startChaseFollow(ref, finished)
-              : null,
-          nextEpisode:
-              !title.recordingFlag && ref.read(autoPlayNextEpisodeProvider)
-              ? _resolveFollowing(title)
-              : null,
-          onPlayNextEpisode: (episode) => _startNextEpisode(ref, episode),
-          onEpisodeCompleted: (finished) => reportResumePosition(
-            ref: ref,
-            reg: reg,
-            titleId: finished.id,
-            position: Duration.zero,
-          ),
-          // The Jikkyo past-log sync (plan 176) keys on the
-          // recording's broadcast window; a title without a
-          // listed start or duration has no window to sync
-          // against and offers no overlay.
-          jikkyoRecorded: _jikkyoRecordedFor(title),
-        ),
-        unsupportedSubject: '録画の再生',
-      );
-    } finally {
-      if (mounted) setState(() => _starting = false);
-    }
-  }
-
-  /// The Jikkyo past-log source for a recording
-  /// (plan 176): the channel identity the XSRS listing
-  /// carries (broadcasting type + service id) and the DIDL
-  /// channel name, with the broadcast window the archive
-  /// sync keys on. Null when the listing gives no start or
-  /// no duration — the archive cannot be queried without
-  /// both, so the player offers no overlay for such a
-  /// title.
-  JikkyoRecordedSource? _jikkyoRecordedFor(RecordedTitle title) {
-    final start = title.scheduledStart;
-    final duration = title.scheduledDurationSeconds;
-    if (start == null || duration == null || duration <= 0) return null;
-    final channel = title.channel;
-    return JikkyoRecordedSource(
-      channel: JikkyoChannelSource(
-        broadcastingType: channel?.broadcastingType,
-        serviceId: channel?.serviceId,
-        channelName: title.channelName,
-      ),
-      scheduledStart: start,
-      durationSeconds: duration,
     );
   }
 }

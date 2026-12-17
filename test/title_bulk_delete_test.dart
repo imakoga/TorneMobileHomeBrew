@@ -59,8 +59,6 @@ class _UnusedSchedules extends _Unused implements ScheduleService {}
 
 class _UnusedMetadata extends _Unused implements MetadataService {}
 
-class _UnusedLive extends _Unused implements LiveCatalogService {}
-
 /// The title catalog whose deletion this flow drives:
 /// only deleteTitle is real, and it records its calls.
 class _FakeTitles extends _Unused implements TitleCatalogService {
@@ -80,8 +78,6 @@ Future<_FakeTitles> _pumpTitles(WidgetTester tester) async {
     schedules: _UnusedSchedules(),
     titles: titles,
     metadata: _UnusedMetadata(),
-    live: _UnusedLive(),
-    playback: const UnsupportedPlaybackEngine(),
   );
   tester.view.physicalSize = const Size(500, 900);
   tester.view.devicePixelRatio = 1.0;
@@ -98,7 +94,6 @@ Future<_FakeTitles> _pumpTitles(WidgetTester tester) async {
         ),
         channelsProvider.overrideWith((ref, reg) async => <Channel>[]),
         titleThumbnailProvider.overrideWith((ref, key) async => null),
-        credentialSummaryProvider.overrideWith((ref) async => null),
         deviceServicesProvider.overrideWith((ref, r) => bundle),
       ],
       child: const MaterialApp(home: TitlesScreen()),
@@ -125,9 +120,7 @@ void main() {
 
   testWidgets('bulk deletion: a recording title stays out of the '
       'selection, a protected title joins it and is skipped at '
-      'execution, and the confirmation names the target', (
-    tester,
-  ) async {
+      'execution, and the confirmation names the target', (tester) async {
     final titles = await _pumpTitles(tester);
     await tester.longPress(find.text('番組A'));
     await tester.pumpAndSettle();
@@ -145,9 +138,7 @@ void main() {
     expect(boxes[1].onChanged, isNotNull);
     expect(boxes[2].onChanged, isNull);
 
-    // The selection bar carries the continuous-play entry
-    // beside the deletion.
-    expect(find.widgetWithText(OutlinedButton, '連続再生'), findsOneWidget);
+    expect(find.widgetWithText(OutlinedButton, '連続再生'), findsNothing);
 
     // Tapping the recording title answers with the
     // reason and selects nothing.
@@ -181,31 +172,11 @@ void main() {
     expect(find.text('一括削除の結果'), findsOneWidget);
     expect(find.textContaining('1 件を削除しました。'), findsOneWidget);
     expect(find.textContaining('・番組B'), findsOneWidget);
-    expect(
-      find.textContaining('保護されているタイトルは一括削除の対象外です'),
-      findsOneWidget,
-    );
+    expect(find.textContaining('保護されているタイトルは一括削除の対象外です'), findsOneWidget);
     await tester.tap(find.text('OK'));
     await tester.pumpAndSettle();
     // Selection mode is over.
     expect(find.text('2 件を選択中'), findsNothing);
     expect(find.byType(Checkbox), findsNothing);
-  });
-
-  testWidgets('continuous playback: the selection bar entry runs '
-      'the playlist start (unsupported engine shows its notice)', (
-    tester,
-  ) async {
-    await _pumpTitles(tester);
-    await tester.longPress(find.text('番組A'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('複数選択'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.widgetWithText(OutlinedButton, '連続再生'));
-    await tester.pumpAndSettle();
-    // The fake bundle's engine is the unsupported one, so
-    // the start stops at its notice — proof the entry is
-    // wired to a playback start, not a placeholder.
-    expect(find.text('再生は未実装です'), findsOneWidget);
   });
 }

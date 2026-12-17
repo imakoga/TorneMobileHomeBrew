@@ -4,8 +4,7 @@
 /// [AppVariant.tv]: an Android product flavor of its own
 /// (minSdk 24, applicationId com.markun.tmhb.tv) so TV hardware
 /// too old for the standard edition's minSdk 29 can still
-/// install it, with TV-level defaults (the first viewing starts
-/// from the mobile transcode). Build it with:
+/// install it. Build it with:
 ///
 ///   flutter build apk --flavor tv -t lib/main_tv.dart
 library;

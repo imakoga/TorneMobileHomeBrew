@@ -95,8 +95,6 @@ class _UnusedTitles extends _Unused implements TitleCatalogService {}
 
 class _UnusedMetadata extends _Unused implements MetadataService {}
 
-class _UnusedLive extends _Unused implements LiveCatalogService {}
-
 void main() {
   testWidgets('reservation list keeps the device when ids overlap', (
     tester,
@@ -666,8 +664,6 @@ void main() {
           schedules: schedules,
           titles: _UnusedTitles(),
           metadata: _UnusedMetadata(),
-          live: _UnusedLive(),
-          playback: const UnsupportedPlaybackEngine(),
         );
         await tester.pumpWidget(
           ProviderScope(
@@ -1038,8 +1034,6 @@ void main() {
         schedules: schedules,
         titles: _UnusedTitles(),
         metadata: _UnusedMetadata(),
-        live: _UnusedLive(),
-        playback: const UnsupportedPlaybackEngine(),
       );
       await tester.pumpWidget(
         ProviderScope(

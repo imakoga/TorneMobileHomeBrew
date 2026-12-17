@@ -1,5 +1,5 @@
-/// The app shell (plan 5.6 / 12.7): six destinations — home /
-/// status, live viewing (plan 39), schedules, recorded titles,
+/// The app shell (plan 5.6 / 12.7): home /
+/// status, schedules, recorded titles,
 /// programme guide, settings — with the navigation form switching
 /// by width: a bottom navigation bar on phones, a side rail on
 /// tablets and wider layouts.
@@ -15,7 +15,6 @@ import '../app/state.dart';
 import '../app/variant.dart';
 import 'epg_screen.dart';
 import 'home_screen.dart';
-import 'live_screen.dart';
 import 'schedules_screen.dart';
 import 'settings_screen.dart';
 import 'tailscale_guard.dart';
@@ -40,7 +39,6 @@ class AppShell extends ConsumerStatefulWidget {
 
   static const _destinations = [
     (icon: Icons.home_outlined, selectedIcon: Icons.home, label: 'ホーム'),
-    (icon: Icons.live_tv_outlined, selectedIcon: Icons.live_tv, label: 'TV視聴'),
     (
       icon: Icons.event_note_outlined,
       selectedIcon: Icons.event_note,
@@ -77,7 +75,7 @@ class _AppShellState extends ConsumerState<AppShell> {
 
   /// Tabs mounted so far (startup speedup, adopted from
   /// nullpon19's fork): a tab's screen is built on its
-  /// first visit and kept afterwards, instead of all six
+  /// first visit and kept afterwards, instead of all screens
   /// at launch. The unvisited tabs cost the launch
   /// nothing — several screens start fetches and timers
   /// the moment they mount, and paying that for screens
@@ -144,7 +142,6 @@ class _AppShellState extends ConsumerState<AppShell> {
     }
     const allScreens = [
       HomeScreen(),
-      LiveScreen(),
       SchedulesScreen(),
       TitlesScreen(),
       EpgScreen(),
