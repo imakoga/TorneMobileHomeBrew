@@ -2,6 +2,8 @@
 
 Sony のサポート終了後も、公式ファームウェアの nasne をスマートフォンから操作し続けるための、非公式・個人開発のクライアントアプリです。iOS / Android / Mac / Windows / Linux に対応しています。
 
+このリポジトリは、mar1mo-41414 氏の [TorneMobileHomeBrew](https://github.com/mar1mo-41414/TorneMobileHomeBrew) をフォークし、独自の変更を加えたものです。フォーク元の開発者とコントリビューターの皆さまに感謝します。
+
 ## 現状
 
 v1.6.0 をリリースしました。配布物 (IPA / APK / Android TV 版 APK / Mac 版 / Windows 版 / Linux 版) は GitHub Releases から入手できます。以下の機能説明は開発版のものです。
@@ -37,7 +39,7 @@ v1.6.0 をリリースしました。配布物 (IPA / APK / Android TV 版 APK /
 
 ### Buffalo 製 nasne について
 
-Buffalo 製の nasne には、現時点では対応していません。今後対応させていく方針ですが、現在はまともに動作しません。作者が Buffalo 製 nasne を所持していないため、対応は大幅に遅くなる見込みで、検証は所持している方の協力に頼ることになります。お持ちの方で検証にご協力いただける方がいらっしゃいましたら、Issue でお知らせください (協力者求む)。
+Buffalo 製の nasne には、現時点では対応していません。今後対応させていく方針ですが、現在はまともに動作しません。実機による検証には、お持ちの方の協力が必要です。検証にご協力いただける方がいらっしゃいましたら、Issue でお知らせください (協力者求む)。
 
 ## インストール
 
@@ -81,18 +83,12 @@ Releases から Linux 版の tar.gz をダウンロードし、展開して `Tor
 
 ## 謝辞
 
-録画再生 (DTCP-IP) の AKE 実装は、tsukumijima 氏の [pydtcpip](https://github.com/tsukumijima/pydtcpip) を Dart へ移植したものです。本アプリの DTCP-IP 再生は pydtcpip の知見の上に成り立っています。記して感謝します。
+従来の録画再生 (DTCP-IP) の AKE 実装は、tsukumijima 氏の [pydtcpip](https://github.com/tsukumijima/pydtcpip) を Dart へ移植したものです。その知見と実装に感謝します。開発版では再生機能を廃止しています。
 
 ## 支援について
 
-torne mobile HB は個人の趣味で開発しているフリーソフトです。
-もし「応援したい」と思っていただけたら、PayPay で寄付を受け付けています。
-
-- PayPay ID: markunr_m
-
-特典などは特に出せませんし、寄付の有無で機能や対応に差がつくこともありません。
-開発の励みになりますので、気が向いたらどうぞ。
+フォーク元への支援については、[フォーク元の案内](https://github.com/mar1mo-41414/TorneMobileHomeBrew)をご確認ください。
 
 ## ライセンス
 
-MIT License
+MIT License。著作権表示とライセンス本文は [LICENSE](LICENSE) をご確認ください。
