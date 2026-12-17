@@ -3,10 +3,8 @@
 # and the C implementation can be verified on a development machine
 # (test/native_aes_test.dart loads the result).
 #
-# The Android build compiles the same source file into
-# libtmhb_fcntl.so via android/app/src/main/cpp/CMakeLists.txt;
-# this script exists only for host-side verification and its output
-# (build/native_test/) is not shipped.
+# This script exists only for legacy host-side verification;
+# its output (build/native_test/) is not shipped.
 set -eu
 cd "$(dirname "$0")/.."
 mkdir -p build/native_test

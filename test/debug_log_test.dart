@@ -1,14 +1,12 @@
 /// Debug mode tests (plan 28): the file sink (naming, rotation,
-/// caps), the settings persistence, the native-transport fallback,
+/// caps), the settings persistence,
 /// and the source audit that keeps key material out of log lines.
 library;
 
 import 'dart:io';
 
-import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:tmhb/app/ake_socket.dart';
 import 'package:tmhb/app/debug_log.dart';
 import 'package:tmhb/app/providers.dart';
 import 'package:tmhb/core/core.dart';
@@ -300,45 +298,6 @@ void main() {
         expect(found, isTrue);
       },
     );
-  });
-
-  group('native AKE transport fallback', () {
-    // Linux is a native-socket platform too (plan 47.6) and the
-    // test host is Linux, so the factory now enters the native
-    // path here. Simulate the channel being unavailable (as in a
-    // test process) to exercise the documented fallback.
-    setUp(() {
-      TestWidgetsFlutterBinding.ensureInitialized();
-      final messenger =
-          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
-      messenger.setMockMethodCallHandler(
-        const MethodChannel('com.markun.tmhb/ake_socket'),
-        (call) async => throw MissingPluginException(),
-      );
-      messenger.setMockMethodCallHandler(
-        const MethodChannel('com.markun.tmhb/ake_socket_events'),
-        (call) async => null,
-      );
-    });
-
-    test('when the native channel is unavailable it falls back to a '
-        'working dart socket', () async {
-      final server = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
-      addTearDown(() => server.close());
-      server.listen((socket) {
-        socket.listen((data) => socket.add(data)); // echo
-      });
-      final connection = await nativeAkeConnectionFactory(
-        '127.0.0.1',
-        server.port,
-      );
-      connection.send(Uint8List.fromList([1, 2, 3]));
-      final echoed = await connection.incoming.first.timeout(
-        const Duration(seconds: 5),
-      );
-      expect(echoed, [1, 2, 3]);
-      await connection.close();
-    });
   });
 
   group('log call-site audit', () {

@@ -1,19 +1,15 @@
-/// Native AES-128-CBC decryption through dart:ffi, backed by
-/// `libtmhb_fcntl.so` on Android (the C implementation lives in
-/// `android/app/src/main/cpp/tmhb_aes.c`, compiled into the same
-/// library as the fcntl bridge).
+/// Legacy native AES-128-CBC decryption through dart:ffi.
+/// The application no longer ships the playback native library;
+/// the C implementation remains for legacy host-side tests.
 ///
 /// The streaming PCP decryption in `dtcp_crypto.dart` runs on the
 /// main isolate; with the pure-Dart pointycastle engine a fast LAN
 /// burst keeps that isolate busy long enough to stall the UI on
 /// weak CPUs. The native backend moves the block loop into C.
 ///
-/// [instance] is null on platforms that do not ship the native
-/// library (everything except Android) and when the library cannot
-/// be loaded; callers then use the Dart implementation. That split
-/// is by platform capability — the Dart implementation remains the
-/// reference the native output is verified against
-/// (test/native_aes_test.dart), not a failure fallback.
+/// [instance] is null when the library cannot be loaded; callers
+/// then use the Dart implementation. The legacy native output is
+/// verified against it in test/native_aes_test.dart.
 library;
 
 import 'dart:ffi';
@@ -80,7 +76,7 @@ class NativeAesBackend {
   static const int chunkSize = 65536;
 
   /// Process-wide backend instance (per isolate); null outside
-  /// Android or if the library cannot be loaded.
+  /// Android or when the unbundled library cannot be loaded.
   static final NativeAesBackend? instance = tryLoad();
 
   final _FreeDart _free;

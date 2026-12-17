@@ -5,9 +5,8 @@
 // Android CPUs a fast LAN burst keeps the main isolate busy for a
 // long stretch, which showed up as UI stalls (and ANRs on 32-bit
 // Fire TV class hardware). This file moves the CBC block loop into
-// native code; it is compiled into the existing libtmhb_fcntl.so
-// (see CMakeLists.txt) and driven from Dart through dart:ffi
-// (lib/core/dtcp/native_aes.dart).
+// native code. It is retained for legacy host-side tests and is no
+// longer included in the application.
 //
 // The implementation is the FIPS-197 equivalent inverse cipher with
 // Td T-tables; the tables are derived once from GF(2^8) arithmetic

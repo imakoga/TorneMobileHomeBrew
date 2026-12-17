@@ -7,7 +7,6 @@ project(runner LANGUAGES CXX)
 #
 # Any new source files that you add to the application should be added here.
 add_executable(${BINARY_NAME} WIN32
-  "ake_socket.cpp"
   "flutter_window.cpp"
   "mini_window_control.cpp"
   "main.cpp"
@@ -39,15 +38,12 @@ target_compile_definitions(${BINARY_NAME} PRIVATE "NOMINMAX")
 
 # Add dependency libraries and include directories. Add any application-specific
 # dependencies here.
-# flutter_wrapper_plugin carries the C++ plugin wrapper (PluginRegistrar
-# and the channels), which the AKE socket hub uses; the stock runner
-# only links flutter_wrapper_app.
+# flutter_wrapper_plugin carries the C++ plugin wrapper used by the
+# window-control channel.
 target_link_libraries(${BINARY_NAME} PRIVATE flutter flutter_wrapper_app flutter_wrapper_plugin)
 target_link_libraries(${BINARY_NAME} PRIVATE "dwmapi.lib")
 # SetWindowSubclass for the mini player's resize hit testing.
 target_link_libraries(${BINARY_NAME} PRIVATE "comctl32.lib")
-# Winsock2 for the native AKE socket (windows/runner/ake_socket.cpp).
-target_link_libraries(${BINARY_NAME} PRIVATE "ws2_32.lib")
 target_include_directories(${BINARY_NAME} PRIVATE "${CMAKE_SOURCE_DIR}")
 
 # Run the Flutter tool portions of the build. This must not be removed.

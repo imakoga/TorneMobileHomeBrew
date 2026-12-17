@@ -6,8 +6,6 @@
 
 #include <flutter/plugin_registrar_windows.h>
 
-#include "ake_socket.h"
-
 FlutterWindow::FlutterWindow(const flutter::DartProject& project)
     : project_(project) {}
 
@@ -30,22 +28,7 @@ bool FlutterWindow::OnCreate() {
   }
   RegisterPlugins(flutter_controller_->engine());
 
-  // Native AKE socket channels (IP TTL 3): the nasne refuses AKE
-  // connections whose IP TTL exceeds 3, and dart:io cannot set the
-  // TTL, so Windows uses a native Winsock socket like the other
-  // platforms. Worker threads post their events back to this
-  // window's message loop (see ake_socket.h).
-  // GetRegistrarForPlugin returns the C handle; the C++ wrapper
-  // (owned by the PluginRegistrarManager for the handle's lifetime)
-  // is what AkeSocketRegister takes.
-  auto* ake_registrar = flutter::PluginRegistrarManager::GetInstance()
-                            ->GetRegistrar<flutter::PluginRegistrarWindows>(
-                                flutter_controller_->engine()
-                                    ->GetRegistrarForPlugin("AkeSocket"));
-  AkeSocketRegister(ake_registrar, GetHandle());
-
-  // The mini-player window control channel, registered the same
-  // way as the AKE socket hub above.
+  // The mini-player window control channel.
   auto* window_registrar =
       flutter::PluginRegistrarManager::GetInstance()
           ->GetRegistrar<flutter::PluginRegistrarWindows>(
@@ -85,13 +68,6 @@ LRESULT
 FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
                               WPARAM const wparam,
                               LPARAM const lparam) noexcept {
-  // AKE socket worker threads post their events and connect results
-  // to this thread with kAkeSocketMessage; consume those before
-  // Flutter sees them (they are not window input).
-  if (AkeSocketHandleMessage(message, wparam, lparam)) {
-    return 0;
-  }
-
   // The mini player's frame messages come before Flutter's
   // handling: its full-client sizing and resize hit testing
   // decide what the child view sees.

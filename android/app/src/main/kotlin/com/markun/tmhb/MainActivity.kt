@@ -22,26 +22,16 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.MediaStore
 import android.view.WindowManager
-import android.system.ErrnoException
-import android.system.Os
-import android.system.OsConstants
-import android.system.StructPollfd
 import androidx.core.app.ActivityCompat
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
-import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
 import java.io.File
-import java.io.FileDescriptor
-import java.io.FileInputStream
-import java.io.FileOutputStream
 import java.io.IOException
-import java.net.InetAddress
-import java.util.concurrent.Executors
 
 class MainActivity : FlutterActivity() {
     private var multicastLock: WifiManager.MulticastLock? = null
@@ -50,10 +40,6 @@ class MainActivity : FlutterActivity() {
     private val backgroundNotificationHandler = Handler(Looper.getMainLooper())
     private val backgroundNotificationTasks = mutableListOf<Runnable>()
     private var pendingLogExportResult: MethodChannel.Result? = null
-    private var akeEventSink: EventChannel.EventSink? = null
-    private val akeConnections = mutableMapOf<Int, AkeSocketConnection>()
-    private val akeExecutor = Executors.newCachedThreadPool()
-    private val mainHandler = Handler(Looper.getMainLooper())
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -84,45 +70,6 @@ class MainActivity : FlutterActivity() {
                         result.success(isKeepAwakeSet())
                     }
                     "getKeepAwake" -> result.success(isKeepAwakeSet())
-                    else -> result.notImplemented()
-                }
-            }
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, AKE_SOCKET_CHANNEL)
-            .setMethodCallHandler { call, result ->
-                when (call.method) {
-                    "connect" -> {
-                        val id = call.argument<Int>("id")!!
-                        val host = call.argument<String>("host")!!
-                        val port = call.argument<Int>("port")!!
-                        val connection = AkeSocketConnection(id) { event -> emitAkeEvent(event) }
-                        synchronized(akeConnections) { akeConnections[id] = connection }
-                        akeExecutor.execute {
-                            try {
-                                connection.connect(host, port, 10_000)
-                                mainHandler.post { result.success(null) }
-                            } catch (e: Exception) {
-                                synchronized(akeConnections) { akeConnections.remove(id) }
-                                mainHandler.post {
-                                    result.error("connect_failed", e.message, null)
-                                }
-                            }
-                        }
-                    }
-                    "send" -> {
-                        val id = call.argument<Int>("id")!!
-                        val data = call.argument<ByteArray>("data")!!
-                        val connection = synchronized(akeConnections) { akeConnections[id] }
-                        if (connection != null) {
-                            akeExecutor.execute { connection.send(data) }
-                        }
-                        result.success(null)
-                    }
-                    "close" -> {
-                        val id = call.argument<Int>("id")!!
-                        val connection = synchronized(akeConnections) { akeConnections.remove(id) }
-                        connection?.close()
-                        result.success(null)
-                    }
                     else -> result.notImplemented()
                 }
             }
@@ -248,18 +195,7 @@ class MainActivity : FlutterActivity() {
                     else -> result.notImplemented()
                 }
             }
-        EventChannel(flutterEngine.dartExecutor.binaryMessenger, AKE_SOCKET_EVENTS_CHANNEL)
-            .setStreamHandler(object : EventChannel.StreamHandler {
-                override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
-                    akeEventSink = events
-                }
-
-                override fun onCancel(arguments: Any?) {
-                    akeEventSink = null
-                }
-            })
     }
-
     // Opens a URL in the system browser (plan 154): the Dart
     // side hands over the nasneHOME URL of a registered unit.
     // A device with no activity able to take the VIEW intent
@@ -351,10 +287,6 @@ class MainActivity : FlutterActivity() {
         } catch (_: Exception) {
             false
         }
-
-    private fun emitAkeEvent(event: Map<String, Any?>) {
-        mainHandler.post { akeEventSink?.success(event) }
-    }
 
     // SSDP M-SEARCH responses arrive as Wi-Fi multicast; without this
     // lock the driver may filter them out (plan 17).
@@ -776,8 +708,6 @@ class MainActivity : FlutterActivity() {
         private const val MULTICAST_LOCK_CHANNEL = "com.markun.tmhb/multicast_lock"
         private const val WAKELOCK_CHANNEL = "com.markun.tmhb/wakelock"
         private const val SHARE_FILES_CHANNEL = "com.markun.tmhb/share_files"
-        private const val AKE_SOCKET_CHANNEL = "com.markun.tmhb/ake_socket"
-        private const val AKE_SOCKET_EVENTS_CHANNEL = "com.markun.tmhb/ake_socket_events"
         private const val CREDENTIAL_DOWNLOADS_CHANNEL = "com.markun.tmhb/credential_downloads"
         private const val EXTERNAL_BROWSER_CHANNEL = "com.markun.tmhb/external_browser"
         private const val APP_ICON_CHANNEL = "com.markun.tmhb/app_icon"
@@ -790,162 +720,5 @@ class MainActivity : FlutterActivity() {
         private const val REQUEST_WRITE_EXTERNAL_STORAGE = 7412
         private const val REQUEST_POST_NOTIFICATIONS = 7414
         private const val LOG_EXPORT_DIRECTORY_NAME = "tmhb-log"
-    }
-}
-
-/// fcntl(2) via JNI (libtmhb_fcntl). android.system.Os.fcntlInt only
-/// exists on API 30+, and calling it on an older device kills the
-/// calling thread with NoSuchMethodError — the AKE socket connects on
-/// a worker thread at the start of playback, so playback crashed on
-/// API 29 (and on every API below 30) devices. The native call has
-/// the exact semantics of Os.fcntlInt on every API level, so there is
-/// a single code path: it returns the fcntl(2) result, or -errno on
-/// failure, which is converted to ErrnoException here just like Os.
-private object FcntlCompat {
-    init {
-        System.loadLibrary("tmhb_fcntl")
-    }
-
-    private external fun nativeFcntlInt(fd: FileDescriptor, cmd: Int, arg: Int): Int
-
-    fun fcntlInt(fd: FileDescriptor, cmd: Int, arg: Int): Int {
-        val result = nativeFcntlInt(fd, cmd, arg)
-        if (result < 0) throw ErrnoException("fcntl", -result)
-        return result
-    }
-}
-
-/// One native AKE socket (plan 28): a BSD socket with IP TTL 3 and
-/// TCP_NODELAY set via setsockopt before connect (the DTCP-IP
-/// proximity requirement the reference client implements), with
-/// blocking I/O on worker threads afterwards.
-private class AkeSocketConnection(
-    private val id: Int,
-    private val emit: (Map<String, Any?>) -> Unit,
-) {
-    private var fd: FileDescriptor? = null
-    private var input: FileInputStream? = null
-    private var output: FileOutputStream? = null
-
-    @Volatile
-    private var closed = false
-
-    fun connect(host: String, port: Int, timeoutMs: Int) {
-        val descriptor = Os.socket(OsConstants.AF_INET, OsConstants.SOCK_STREAM, 0)
-        try {
-            Os.setsockoptInt(descriptor, OsConstants.IPPROTO_IP, OsConstants.IP_TTL, 3)
-            Os.setsockoptInt(descriptor, OsConstants.IPPROTO_TCP, OsConstants.TCP_NODELAY, 1)
-            val address = InetAddress.getByName(host)
-            val flags = FcntlCompat.fcntlInt(descriptor, OsConstants.F_GETFL, 0)
-            FcntlCompat.fcntlInt(descriptor, OsConstants.F_SETFL, flags or OsConstants.O_NONBLOCK)
-            var inProgress = false
-            try {
-                Os.connect(descriptor, address, port)
-            } catch (e: ErrnoException) {
-                if (e.errno != OsConstants.EINPROGRESS) throw e
-                inProgress = true
-            }
-            if (inProgress) {
-                val pollFd = StructPollfd().apply {
-                    fd = descriptor
-                    events = OsConstants.POLLOUT.toShort()
-                }
-                val ready = Os.poll(arrayOf(pollFd), timeoutMs)
-                if (ready <= 0) {
-                    throw ErrnoException("connect", OsConstants.ETIMEDOUT)
-                }
-                // A failed connect also reports writable; confirm
-                // the peer exists (throws ENOTCONN otherwise).
-                // (android.system.Os has no public getsockoptInt in
-                // the SDK stubs, hence getpeername.)
-                Os.getpeername(descriptor)
-            }
-            FcntlCompat.fcntlInt(descriptor, OsConstants.F_SETFL, flags)
-        } catch (e: Exception) {
-            try {
-                Os.close(descriptor)
-            } catch (_: Exception) {
-            }
-            throw e
-        }
-        fd = descriptor
-        input = FileInputStream(descriptor)
-        output = FileOutputStream(descriptor)
-        Thread { readLoop() }.apply { isDaemon = true }.start()
-    }
-
-    private fun readLoop() {
-        val buffer = ByteArray(16384)
-        try {
-            while (!closed) {
-                val count = input!!.read(buffer)
-                if (count > 0) {
-                    emit(
-                        mapOf(
-                            "id" to id,
-                            "kind" to "data",
-                            "data" to buffer.copyOf(count),
-                        ),
-                    )
-                } else if (count < 0) {
-                    if (!closed) emit(mapOf("id" to id, "kind" to "done"))
-                    return
-                }
-            }
-        } catch (e: Exception) {
-            if (!closed) {
-                emit(
-                    mapOf(
-                        "id" to id,
-                        "kind" to "error",
-                        "message" to (e.message ?: "socket error"),
-                    ),
-                )
-            }
-        }
-    }
-
-    fun send(data: ByteArray) {
-        val out = output ?: return
-        synchronized(out) {
-            try {
-                out.write(data)
-                out.flush()
-            } catch (e: Exception) {
-                if (!closed) {
-                    emit(
-                        mapOf(
-                            "id" to id,
-                            "kind" to "error",
-                            "message" to (e.message ?: "send failed"),
-                        ),
-                    )
-                }
-            }
-        }
-    }
-
-    fun close() {
-        closed = true
-        // Best effort: closing the descriptor and the streams wakes
-        // the read loop in practice; a lingering reader exits when
-        // the peer closes and its events are dropped by the Dart
-        // side, which has already forgotten this connection.
-        try {
-            input?.close()
-        } catch (_: Exception) {
-        }
-        try {
-            output?.close()
-        } catch (_: Exception) {
-        }
-        val descriptor = fd
-        fd = null
-        if (descriptor != null) {
-            try {
-                Os.close(descriptor)
-            } catch (_: Exception) {
-            }
-        }
     }
 }

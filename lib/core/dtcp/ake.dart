@@ -209,7 +209,7 @@ Future<AkeConnection> socketAkeConnectionFactory(String host, int port) async {
   );
   // TCP_NODELAY matches the reference client. The IP TTL of 3
   // cannot be set from dart:io; the app injects the native
-  // transport (app/ake_socket.dart) which sets it (plan 28).
+  // transport which sets it (plan 28).
   socket.setOption(SocketOption.tcpNoDelay, true);
   return _SocketAkeConnection(socket);
 }
