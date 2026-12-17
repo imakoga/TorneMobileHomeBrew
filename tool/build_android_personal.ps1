@@ -5,7 +5,21 @@ $ErrorActionPreference = 'Stop'
 $keystorePath = Join-Path $env:USERPROFILE '.torne-mobile-hb-signing\release.jks'
 $alias = 'torne-mobile-hb'
 $apkPath = 'build\app\outputs\flutter-apk\app-standard-release.apk'
-$downloadPath = Join-Path $env:USERPROFILE 'Downloads\TorneMobileHomeBrew-1.6.0-build76.apk'
+$versionLines = @(Select-String -LiteralPath 'pubspec.yaml' -Pattern '^version:\s*(\d+\.\d+\.\d+)\+(\d+)\s*$')
+if ($versionLines.Count -ne 1) {
+    throw 'Could not determine the version and build number from pubspec.yaml.'
+}
+$versionName = $versionLines[0].Matches[0].Groups[1].Value
+$buildNumber = $versionLines[0].Matches[0].Groups[2].Value
+$versionParts = $versionName.Split('.')
+$major = [int]$versionParts[0]
+$minor = [int]$versionParts[1]
+$patch = [int]$versionParts[2]
+if ($major -gt 20 -or $minor -gt 99 -or $patch -gt 99 -or [int]$buildNumber -lt 1 -or [int]$buildNumber -gt 9999) {
+    throw 'Android version exceeds the supported version code ranges.'
+}
+$androidVersionCode = $major * 100000000 + $minor * 1000000 + $patch * 10000 + [int]$buildNumber
+$downloadPath = Join-Path $env:USERPROFILE "Downloads\TorneMobileHomeBrew-$versionName-build$buildNumber.apk"
 $sdkPath = if ($env:ANDROID_SDK_ROOT) {
     $env:ANDROID_SDK_ROOT
 } elseif ($env:ANDROID_HOME) {
@@ -135,8 +149,9 @@ try {
 
     $aapt = Join-Path (Split-Path -Parent $apksigner) 'aapt.exe'
     $badging = & $aapt dump badging $apkPath
-    if ($LASTEXITCODE -ne 0 -or ($badging -join "`n") -notmatch "package: name='com\.markun\.tmhb' versionCode='76' versionName='1\.6\.0'") {
-        throw 'APK package or version does not match build 76.'
+    $expectedPackage = "package: name='com\.markun\.tmhb' versionCode='$androidVersionCode' versionName='$([regex]::Escape($versionName))'"
+    if ($LASTEXITCODE -ne 0 -or ($badging -join "`n") -notmatch $expectedPackage) {
+        throw "APK package or version does not match $versionName build $buildNumber."
     }
 
     Copy-Item -LiteralPath $apkPath -Destination $downloadPath

@@ -50,11 +50,18 @@ android {
         // below overrides it with its own lower value.
         minSdk = 29
         targetSdk = flutter.targetSdkVersion
-        // Uses the version code from pubspec.yaml. When using split APKs, 1000 * ABI_VERSION
-        // is added automatically by Flutter. (https://developer.android.com/studio/build/configure-apk-splits#configure-apk-versions)
-        // You can force using the value of versionCode by specifying the `-P force-version-code-ignoring-abi=true`
-        // flag during build.
-        versionCode = flutter.versionCode
+        // Build numbers reset at each release, but Android requires version codes
+        // to increase across releases. Reserve four digits for the build number.
+        val versionParts = flutter.versionName.split(".")
+        require(versionParts.size == 3) { "Android version must be X.Y.Z" }
+        val parts = versionParts.map { it.toIntOrNull() }
+        require(parts.all { it != null }) { "Android version must be numeric" }
+        val (major, minor, patch) = parts.map { it!! }
+        val build = flutter.versionCode
+        require(major in 0..20 && minor in 0..99 && patch in 0..99 && build in 1..9999) {
+            "Android version exceeds the supported version code ranges"
+        }
+        versionCode = major * 100000000 + minor * 1000000 + patch * 10000 + build
         versionName = flutter.versionName
     }
 
